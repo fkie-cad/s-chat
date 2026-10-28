@@ -27,7 +27,7 @@ typedef struct _CONFIG_FILE
             "user cert thumb", 
             "log files dir", 
             "cert files dir", 
-            "transfered files dir"
+            "transferred files dir"
         };
         Path[0] = 0;
     }

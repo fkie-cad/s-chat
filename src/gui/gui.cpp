@@ -1683,6 +1683,34 @@ BOOL loadSound(
     return TRUE; 
 } 
 
+int sanitizePath(PCHAR Path, ULONG Size)
+{
+    int s = 0;
+    DWORD path_ln = 0;
+    CHAR temp[MAX_PATH] = { 0 };
+
+    cropTrailingSlash(Path);
+    
+    path_ln = ExpandEnvironmentStringsA(
+            Path,
+            temp,
+            Size
+        );
+        if ( path_ln == 0 || path_ln >= Size )
+        {
+            Path[0] = 0;
+            return ERROR_INVALID_PARAMETER;
+        }
+
+    path_ln = GetFullPathNameA(temp, MAX_PATH, Path, NULL);
+    if ( path_ln == 0 || path_ln >= MAX_PATH )
+    {
+        Path[0] = 0;
+        return ERROR_INVALID_PARAMETER;
+    }
+    return s;
+}
+
 void parseConfigFile()
 {
     const CHAR* config_name = ".config";
@@ -1695,6 +1723,29 @@ void parseConfigFile()
     }
     CfgFile.Path[path_ln] = 0;
 
+    if ( !fileExists(&CfgFile.Path[0]) )
+    {
+        const CHAR* config_name = "%AppData%\\SChat\\.config";
+        path_ln = ExpandEnvironmentStringsA(
+            config_name,
+            CfgFile.Path,
+            MAX_PATH
+        );
+        if ( path_ln == 0 || path_ln >= MAX_PATH )
+        {
+            CfgFile.Path[0] = 0;
+            return;
+        }
+        //size_t conifg_name_ln = strlen(config_name);
+        path_ln = GetFullPathNameA(CfgFile.Path, MAX_PATH, CfgFile.Path, NULL);
+        if ( path_ln == 0 || path_ln >= MAX_PATH )
+        {
+            CfgFile.Path[0] = 0;
+            return;
+        }
+        CfgFile.Path[path_ln] = 0;
+    };
+
     bool s = CfgFileParser->run(CfgFile.Path);
     if ( !s )
         return;
@@ -1705,7 +1756,7 @@ void parseConfigFile()
 
 
     // 
-    // Connnection Data
+    // Connection Data
     //
     
     if ( ConnectionData.ip[0] == 0 )
@@ -1757,24 +1808,21 @@ void parseConfigFile()
     {
         tempStr = CfgFileParser->getStringValue(CfgFile.Keys[5], MAX_PATH-1, "");
         strcpy_s(PreferencesData.LogDir, MAX_PATH, &tempStr[0]);
-        cropTrailingSlash(PreferencesData.LogDir);
-        GetFullPathName(PreferencesData.LogDir, MAX_PATH, PreferencesData.LogDir, NULL);
+        sanitizePath(PreferencesData.LogDir, MAX_PATH);
     }
 
     if ( PreferencesData.CertDir[0] == 0 )
     {
         tempStr = CfgFileParser->getStringValue(CfgFile.Keys[6], MAX_PATH-1, "");
         strcpy_s(PreferencesData.CertDir, MAX_PATH, &tempStr[0]);
-        cropTrailingSlash(PreferencesData.CertDir);
-        GetFullPathName(PreferencesData.CertDir, MAX_PATH, PreferencesData.CertDir, NULL);
+        sanitizePath(PreferencesData.CertDir, MAX_PATH);
     }
 
     if ( PreferencesData.FileDir[0] == 0 )
     {
         tempStr = CfgFileParser->getStringValue(CfgFile.Keys[7], MAX_PATH-1, "");
         strcpy_s(PreferencesData.FileDir, MAX_PATH, &tempStr[0]);
-        cropTrailingSlash(PreferencesData.FileDir);
-        GetFullPathName(PreferencesData.FileDir, MAX_PATH, PreferencesData.FileDir, NULL);
+        sanitizePath(PreferencesData.FileDir, MAX_PATH);
     }
 }
 

@@ -9,8 +9,8 @@ Bob
 # user cert thumb
 DEADC0FFEEBEAADDEDDEAFC0CAFEEDEDC0DEF00D0
 # log files dir
-C:\SChat\logs
+%AppData%\SChat\logs
 # cert files dir
-C:\SChat\certs
-# transfered files dir
-C:\SChat\files
+%AppData%\SChat\certs
+# transferred files dir
+%AppData%\SChat\files

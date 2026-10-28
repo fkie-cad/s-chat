@@ -3,8 +3,8 @@
 Secure TLS/SSL Windows E2E Chat.  
 
 ## Version ##
-1.1.0  
-Last changed: 16.06.2026  
+1.1.1  
+Last changed: 28.10.2026  
 
 ## Descrtiption
 GUI chat application that connects two communication partners directly over TCP using TLS.

@@ -61,8 +61,12 @@ GOTO :ParseParams
         SET /a release=1
         goto reParseParams
     )
-
+    
     IF /i "%~1"=="/dp" (
+        set /a "debug_print=%~2"
+        goto shiftReParseParams
+    )
+    IF /i "%~1"=="/dip" (
         set /a "debug_print=%debug_print|1"
         goto reParseParams
     )
@@ -74,7 +78,7 @@ GOTO :ParseParams
         set /a "debug_print=%debug_print|4"
         goto reParseParams
     )
-
+    
     IF /i "%~1"=="/rtl" (
         SET /a rtl=1
         goto reParseParams
@@ -91,8 +95,7 @@ GOTO :ParseParams
    
     IF /i "%~1"=="/b" (
         SET bitness=%~2
-        SHIFT
-        goto reParseParams
+        goto shiftReParseParams
     )
 
     IF /i "%~1"=="/v" (
@@ -100,8 +103,11 @@ GOTO :ParseParams
         goto reParseParams
     ) ELSE IF /i "%~1" neq "" (
         echo Unknown option : "%~1"
+        goto help
     )
     
+    :shiftReParseParams
+    SHIFT
     :reParseParams
     SHIFT
     if [%1]==[] goto main
@@ -215,7 +221,7 @@ exit /B 0
 
 
 :usage
-    echo Usage: %my_name% [/sc] [/e] [/d] [/r] [/dp] [/dphd] [/dpm] [/rtl] [/b 32^|64] [/pdb]
+    echo Usage: %my_name% [/sc] [/e] [/d] [/r] [/dp ^<flag^>] [/dip] [/dphd] [/dpm] [/rtl] [/b 32^|64] [/pdb]
     echo Default: %my_name% [/g /r /b 64]
     exit /B 0
     
@@ -234,8 +240,9 @@ exit /B 0
     echo /pdb: Compile release build with pdbs.
     echo.
     echo Flags:
-    echo /dp: Debug print output.
-    echo /dphd: Extended hex dump debug print output.
+    echo /dp: Debug print flag.
+    echo /dip: Debug print output (1).
+    echo /dphd: Extended hex dump debug print output (2).
     echo.
     echo Other:
     echo /h: Print this.
