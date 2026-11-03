@@ -99,7 +99,7 @@ int acceptTLSSocket(
         hashToString(CertHash, CERT_HASH_BYTES_LN, hash, CERT_HASH_STRING_BUFFER_LN);
         logger.logInfo(loggerId, 0, "hash of certificate: %s\n", hash);
 
-        s = saveCert(remoteCertContext, hash, cert_dir);
+        s = saveCert(remoteCertContext, hash, EngineConfig.CertDir);
         if ( s != 0 )
         {
             logger.logError(loggerId, s, "Saving client cert failed.\n");
@@ -226,7 +226,7 @@ int connectTLSSocket(
     hashToString(CertHash, CERT_HASH_BYTES_LN, hash, CERT_HASH_STRING_BUFFER_LN);
     logger.logInfo(loggerId, 0, "hash of certificate: %s\n", hash);
 
-    s = saveCert(remoteCertContext, hash, cert_dir);
+    s = saveCert(remoteCertContext, hash, EngineConfig.CertDir);
     if ( s != 0 )
     {
         logger.logError(loggerId, s, "saving certificate\n");

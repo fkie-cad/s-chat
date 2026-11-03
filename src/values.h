@@ -147,6 +147,13 @@ typedef struct _PREFERENCES_DATA
     CHAR FileDir[MAX_PATH];
 } PREFERENCES_DATA, *PPREFERENCES_DATA;
 
+typedef struct _APP_CONFIG
+{
+    CHAR Nick[MAX_NAME_LN];
+    CHAR CertDir[MAX_PATH];
+    CHAR FileDir[MAX_PATH];
+} APP_CONFIG, *PAPP_CONFIG;
+
 typedef struct _COMFIRM_CLOSE_PARAMS {
     const char* Status;
     const char* Suggestion;

@@ -13,9 +13,7 @@
 extern Logger logger;
 extern size_t loggerId;
 
-extern const char* file_dir;
-
-extern const char* nick;
+extern APP_CONFIG EngineConfig;
 extern char other_name[MAX_NAME_LN];
 
 extern FT_RECV_OBJECTS ft_recv_obj;

@@ -39,13 +39,10 @@ char target_ip[MAX_IP_STR_LN] = {0};
 //static char* connected_port = NULL;
 char target_port[MAX_PORT_STR_LN] = {0};
 ADDRESS_FAMILY family = AF_UNSPEC;
-const char* nick = NULL;
 char other_name[MAX_NAME_LN];
 uint8_t other_cert_hash[CERT_HASH_BYTES_LN];
 static int engine_type = ENGINE_TYPE_NONE;
-static const char* log_dir = NULL;
-const char* cert_dir = NULL;
-const char* file_dir = NULL;
+APP_CONFIG EngineConfig = {0};
 
 int last_type = 0;
 
@@ -83,7 +80,6 @@ static BOOL listening = false;
 
 
 
-void closeLog();
 int handleConnection(char* msg, uint32_t msg_len);
 int sendMessages(char* buffer, uint32_t size);
 
@@ -738,7 +734,7 @@ int client_sendMessage(
     ZeroMemory(message, sizeof(SCHAT_MESSAGE_HEADER));
     message->bh.size = cbMessage;
     message->bh.type = MSG_TYPE_TEXT;
-    strcpy_s(message->name, MAX_NAME_LN, nick);
+    strcpy_s(message->name, MAX_NAME_LN, EngineConfig.Nick);
     message->name[MAX_NAME_LN-1] = 0;
     memcpy(message->data, Msg, MsgLen);
     message->data[MsgLen] = 0;
@@ -901,7 +897,7 @@ int client_sendFile(
     message->bh.type = MSG_TYPE_FILE_INFO;
     if ( ft_send_obj.flags&FT_FLAG_CANCEL )
         message->bh.flags = MSG_FLAG_STOP;
-    strcpy_s(message->name, MAX_NAME_LN, nick);
+    strcpy_s(message->name, MAX_NAME_LN, EngineConfig.Nick);
     message->name[MAX_NAME_LN-1] = 0;
     message->file_size = file_size;
     memcpy(message->sha256, hash, SHA256_BYTES_LN);
@@ -937,7 +933,7 @@ int client_sendFile(
         file_size,
         base_name,
         base_name_ln,
-        nick,
+        EngineConfig.Nick,
         true
     );
 
@@ -1433,59 +1429,7 @@ int cleanClient()
     return EXIT_SUCCESS;
 }
 
-void initLog(const char* Label)
+void client_setConfig(const APP_CONFIG* Config)
 {
-    int s = 0;
-
-    //if ( logInitialized )
-    //    return;
-
-
-    SYSTEMTIME sts;
-    GetLocalTime(&sts);
-    
-    const char* d = (log_dir==NULL) ? "." : log_dir;
-    char out_path[MAX_PATH];
-    RtlZeroMemory(out_path, MAX_PATH);
-    StringCchPrintfA(
-        out_path, MAX_PATH, 
-        "%s\\%s-%02u.%02u.%04u-%02u.%02u.%02u.log", 
-        d,
-        Label,
-        sts.wDay, sts.wMonth, sts.wYear, sts.wHour, sts.wMinute, sts.wSecond);
-    
-    s = logger.openFile(out_path, loggerId);
-    if ( s != 0 )
-    {
-        SetLastError(s);
-        return;
-    }
-
-    //logInitialized = true;
-}
-
-void closeLog()
-{
-   logger.closeFile(loggerId);
-   //logInitialized = false;
-}
-
-void client_setNick(const char* Nick)
-{
-    nick = Nick;
-}
-
-void client_setLogDir(const char* Path)
-{
-    log_dir = Path;
-}
-
-void client_setCertDir(const char* Path)
-{
-    cert_dir = Path;
-}
-
-void client_setFileDir(const char* Path)
-{
-    file_dir = Path;
+    EngineConfig = *Config;
 }

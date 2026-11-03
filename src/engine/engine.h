@@ -56,24 +56,12 @@ int receiveMessages(
     socklen_t raddr_ln
 );
 
-void client_setNick(
-    const char* nick_
-);
-
-void client_setLogDir(
-    const char* path
-);
-
-void client_setCertDir(
-    const char* path
-);
-
-void client_setFileDir(
-    const char* path
-);
-
-void initLog(
-    const char* label
+/**
+ * Copies Config into the engine.
+ * Call only while no connection thread is running.
+ */
+void client_setConfig(
+    _In_ const APP_CONFIG* Config
 );
 
 void showMessages(

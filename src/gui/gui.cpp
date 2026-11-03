@@ -136,8 +136,6 @@ static ULONG ConnectionThreadId = 0;
 static HANDLE ConnectionThread = NULL;
 
 
-extern ADDRESS_FAMILY family;
-
 static char* pmsg = NULL;
 static int type = 0;
 
@@ -439,12 +437,10 @@ VOID parseCmdLine(LPSTR lpCmdLine)
             ipv = (int)strtoul(pszOption, NULL, 0);
             if ( ipv == 4 )
             {
-                family = AF_INET;
                 ConnectionData.family = AF_INET;
             }
             else if ( ipv == 6 )
             {
-                family = AF_INET6;
                 ConnectionData.family = AF_INET6;
             }
 
@@ -1197,14 +1193,15 @@ VOID changeIcon(CONNECTION_STATUS status)
 
 VOID setupNetClient()
 {
-    ConnectionData.family = deriveFamily(ConnectionData.ip, strlen(ConnectionData.ip));
-    family = ConnectionData.family;
-        
-    client_setLogDir(PreferencesData.LogDir);
-    client_setCertDir(PreferencesData.CertDir);
-    client_setFileDir(PreferencesData.FileDir);
+    APP_CONFIG config;
 
-    client_setNick(ConnectionData.name);
+    ConnectionData.family = deriveFamily(ConnectionData.ip, strlen(ConnectionData.ip));
+
+    strcpy_s(config.Nick, MAX_NAME_LN, ConnectionData.name);
+    strcpy_s(config.CertDir, MAX_PATH, PreferencesData.CertDir);
+    strcpy_s(config.FileDir, MAX_PATH, PreferencesData.FileDir);
+
+    client_setConfig(&config);
 }
 
 void enableConnectedControls(HWND btn)
@@ -1777,12 +1774,10 @@ void parseConfigFile()
         
         if ( tempShrt == 4 )
         {
-            family = AF_INET;
             ConnectionData.family = AF_INET;
         }
         else if ( tempShrt == 6 )
         {
-            family = AF_INET6;
             ConnectionData.family = AF_INET6;
         }
     }

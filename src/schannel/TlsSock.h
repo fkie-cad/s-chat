@@ -11,7 +11,7 @@
 extern Logger logger;
 extern size_t loggerId;
 
-extern const char* cert_dir;
+extern APP_CONFIG EngineConfig;
 
 
 

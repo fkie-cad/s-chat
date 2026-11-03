@@ -29,8 +29,6 @@
 extern Logger logger;
 extern size_t loggerId;
 
-extern const char* file_dir;
-
 extern PSecurityFunctionTable g_pSSPI;
 
 extern HCERTSTORE hMyCertStore;

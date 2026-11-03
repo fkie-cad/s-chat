@@ -271,7 +271,7 @@ int handleFileInfoMessage(
         goto clean;
     }
 
-    path_ln = strlen(file_dir) + info->base_name_ln + 2; // separator and terminating 0
+    path_ln = strlen(EngineConfig.FileDir) + info->base_name_ln + 2; // separator and terminating 0
     
     ftd = (PFILE_TRANSFER_DATA)malloc(sizeof(FILE_TRANSFER_DATA) + path_ln);
 
@@ -295,7 +295,7 @@ int handleFileInfoMessage(
         goto clean;
     }
     sBaseName = PathFindFileNameA(info->base_name);
-    StringCchPrintfA(path, path_ln, "%s\\%s", ((file_dir==NULL)?".":file_dir), sBaseName);
+    StringCchPrintfA(path, path_ln, "%s\\%s", EngineConfig.FileDir, sBaseName);
     path[path_ln-1] = 0;
     ftd->path_ln = path_ln;
     strcpy_s(ftd->name, MAX_NAME_LN, info->name);
@@ -361,7 +361,7 @@ int handleFileInfoMessage(
         rtd->type = type;
         rtd->running = &ft_recv_obj.running;
         rtd->ftd = ftd;
-        rtd->name = nick;
+        rtd->name = EngineConfig.Nick;
 
         ft_recv_obj.thread = CreateThread(
                                 NULL,      // default security attributes
@@ -468,7 +468,7 @@ clean:
     if ( s != 0 || ftd->file == NULL )
     {
         const char* label = (s==0)?FT_INFO_LABEL_RECEIVED:FT_INFO_LABEL_CANCELED;
-        const char* name = (s==SCHAT_ERROR_FT_CANCELED) ? other_name : nick;
+        const char* name = (s==SCHAT_ERROR_FT_CANCELED) ? other_name : EngineConfig.Nick;
         bool self = (s==SCHAT_ERROR_FT_CANCELED) ? false : true;
         //if ( s == 0 )
         {
@@ -548,7 +548,7 @@ int cancelFileReceive()
         ftd->size,
         base_name,
         base_name_ln,
-        nick,
+        EngineConfig.Nick,
         true
     );
 
