@@ -10,7 +10,11 @@
 
 #define LOG_BUFFER_SIZE (0x200)
 
-
+//
+// std::lock_guard unlocks the mutex for you when it goes out of scope. 
+// Its constructor calls mtx.lock(), and its destructor calls mtx.unlock() when the enclosing block exits. 
+// That covers every exit path:
+//
 
 Logger::~Logger()
 {
@@ -19,6 +23,8 @@ Logger::~Logger()
 
 int Logger::clear()
 {
+    std::lock_guard<std::mutex> lock(mtx);
+
     LoggerMap::iterator it;
     for ( it = logs.begin(); it != logs.end(); ++it )
     {
@@ -43,6 +49,8 @@ int Logger::openFile(const char* path, size_t id)
 {
     int s = 0;
     
+    std::lock_guard<std::mutex> lock(mtx);
+    
     // if there is an entry, it must be open
     LoggerMap::iterator it = logs.find(id);
     if ( it != logs.end() )
@@ -52,13 +60,13 @@ int Logger::openFile(const char* path, size_t id)
     FILE* file = NULL;
     if ( path != NULL )
     {
-        file = stdout;
-    }
-    else
-    {
         s = fopen_s(&file, path, "a");
         if ( s != 0 )
             return s;
+    }
+    else
+    {
+        file = stdout;
     }
     setbuf(file, NULL);
 #else
@@ -82,7 +90,7 @@ int Logger::openFile(const char* path, size_t id)
             GENERIC_READ | GENERIC_WRITE,
             FILE_SHARE_WRITE,
             NULL,
-            FILE_SHARE_WRITE,
+            OPEN_EXISTING,
             NULL,
             NULL
         );
@@ -102,7 +110,8 @@ int Logger::openFile(const char* path, size_t id)
 int Logger::closeFile(size_t id)
 {
     int s = 0;
-    
+    std::lock_guard<std::mutex> lock(mtx);
+
     LoggerMap::iterator it = logs.find(id);
     if ( it == logs.end() )
         return -1;
@@ -124,22 +133,12 @@ int Logger::logInfo(size_t id, uint32_t flags, const char *format, ...)
 {
     int s = 0;
 #ifdef DEBUG_PRINT
-    //FILE* file = NULL;
-    HANDLE file = NULL;
     char fts[FORMATED_TIME_STAMP_SIZE];
     int bWritten = 0;
     char sBuffer[LOG_BUFFER_SIZE];
     char* dBuffer = NULL;
     char* buffer = NULL;
     size_t bufferSize = 0;
-    
-    LoggerMap::iterator it = logs.find(id);
-    if ( it == logs.end() )
-        return -1;
-
-    file = it->second.file;
-    if ( file == NULL )
-        return -2;
     
     va_list args;
     va_start(args, format);
@@ -158,7 +157,7 @@ int Logger::logInfo(size_t id, uint32_t flags, const char *format, ...)
             s = GetLastError();
             StringUtil::getFormatedTime(fts, FORMATED_TIME_STAMP_SIZE);
             bWritten = sprintf_s(sBuffer, LOG_BUFFER_SIZE, "[%s]\nError (0x%x): Allocating log buffer failed!\n", fts, s);
-            writeBuffer(file, sBuffer, bWritten);
+            write(id, sBuffer, bWritten);
             return s;
         }
         buffer = dBuffer;
@@ -184,7 +183,7 @@ int Logger::logInfo(size_t id, uint32_t flags, const char *format, ...)
         bWritten += sprintf_s(&buffer[bWritten], bufferSize-bWritten, "\n");
     }
 
-    s = writeBuffer(file, buffer, bWritten);
+    s = write(id, buffer, bWritten);
 
     if ( dBuffer != NULL )
         free(dBuffer);
@@ -199,21 +198,11 @@ int Logger::logError(size_t id, uint32_t code, const char *format, ...)
     int s = 0;
 #ifdef ERROR_PRINT
     char fts[FORMATED_TIME_STAMP_SIZE];
-    //FILE* file = NULL;
-    HANDLE file = NULL;
     int bWritten = 0;
     char sBuffer[LOG_BUFFER_SIZE];
     char* dBuffer = NULL;
     char* buffer = NULL;
     size_t bufferSize = 0;
-    
-    LoggerMap::iterator it = logs.find(id);
-    if ( it == logs.end() )
-        return -1;
-
-    file = it->second.file;
-    if ( file == NULL )
-        return -2;
     
     va_list args;
     va_start(args, format);
@@ -247,7 +236,7 @@ int Logger::logError(size_t id, uint32_t code, const char *format, ...)
     bWritten += vsprintf_s(&buffer[bWritten], bufferSize-bWritten, format, args);
     va_end(args);
 
-    s = writeBuffer(file, buffer, bWritten);
+    s = write(id, buffer, bWritten);
 
     if ( dBuffer != NULL )
         free(dBuffer);
@@ -255,6 +244,20 @@ int Logger::logError(size_t id, uint32_t code, const char *format, ...)
     (id);(code);(format);
 #endif
     return s;
+}
+
+int Logger::write(size_t id, const char* buffer, uint32_t bufferSize)
+{
+    std::lock_guard<std::mutex> lock(mtx);
+
+    LoggerMap::iterator it = logs.find(id);
+    if ( it == logs.end() )
+        return -1;
+
+    if ( it->second.file == NULL )
+        return -2;
+
+    return writeBuffer(it->second.file, buffer, bufferSize);
 }
 
 #ifdef POSIX

@@ -647,7 +647,7 @@ int receiveMessages(
         &receiving
     );
 
-    logger.logInfo(loggerId, 0, "Receiving stopped: 0x%x\n");
+    logger.logInfo(loggerId, 0, "Receiving stopped: 0x%x\n", s);
 
     GetLocalTime(&sts);
     logger.logInfo(

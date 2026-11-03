@@ -10,6 +10,7 @@
 #include <set>
 #include <string>
 #include <vector>
+#include <mutex>
 
 // Log info flags
 #define LOGGER_FLAG_NEW_LINE    (0x1) // Add a new line 
@@ -32,6 +33,7 @@ class Logger
     protected:
         typedef std::map<const size_t, LOG_DATA> LoggerMap;
         LoggerMap logs;
+        std::mutex mtx;
 
     public:
         Logger() = default;
@@ -80,8 +82,8 @@ class Logger
          */
         int logError(size_t id, uint32_t code, const char *format, ...);
 
-
     private:
+        int write(size_t id, const char* buffer, uint32_t bufferSize);
 #ifdef POSIX
         int writeBuffer(FILE* file, const char* buffer, uint32_t bufferSize);
 #else
