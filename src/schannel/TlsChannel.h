@@ -31,11 +31,13 @@ void TlsChannel_init(
 );
 
 /**
- * Read stream sizes, allocate buffers and unblock the socket.
+ * Read stream sizes and allocate buffers.
+ * NonBlocking: switch the socket to non-blocking mode (receive loop polls).
  * Call after the handshake, before receiving.
  */
 INT TlsChannel_setup(
-    _Inout_ PTLS_CHANNEL Channel
+    _Inout_ PTLS_CHANNEL Channel,
+    _In_ BOOL NonBlocking
 );
 
 /**

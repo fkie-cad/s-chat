@@ -33,6 +33,7 @@
 
 
 static TLS_CHANNEL MainChannel;
+static TLS_CHANNEL FtSendChannel;
 SOCKET ListenSocket = INVALID_SOCKET;
 
 char target_ip[MAX_IP_STR_LN] = {0};
@@ -77,8 +78,6 @@ ULONG WINAPI sendDataThread(
     LPVOID lpParam
 );
 int cleanFtSendConnection(
-    SOCKET* Socket,
-    PCtxtHandle Context,
     int Type
 );
 
@@ -92,6 +91,7 @@ void initFTObject(
 void initObjects()
 {
     TlsChannel_init(&MainChannel);
+    TlsChannel_init(&FtSendChannel);
     ZeroMemory(&hClientCreds, sizeof(hClientCreds));
     ZeroMemory(&hServerCreds, sizeof(hServerCreds));
     initFTObject(&ft_send_obj);
@@ -189,7 +189,7 @@ int initClient(
     hashToString(other_cert_hash, CERT_HASH_BYTES_LN, hash, CERT_HASH_STRING_BUFFER_LN);
     showCertSha(hash);
 
-    s = TlsChannel_setup(&MainChannel);
+    s = TlsChannel_setup(&MainChannel, TRUE);
     if ( s != 0 )
         goto clean;
 
@@ -433,7 +433,7 @@ int handleConnection(
     showCertSha(hash);
 #endif
 
-    s = TlsChannel_setup(&MainChannel);
+    s = TlsChannel_setup(&MainChannel, TRUE);
     if ( s != 0 )
         goto clean;
 
@@ -920,8 +920,7 @@ ULONG WINAPI sendDataThread(LPVOID Param)
     
     SOCKADDR_STORAGE raddr;
     socklen_t raddr_ln;
-    // local copy: the ft connection reuses the stream sizes of the main connection
-    SecPkgContext_StreamSizes Sizes = MainChannel.Sizes;
+    PBYTE handshakeBuffer = NULL;
 
     PCredHandle cCreds = NULL;
     PCredHandle sCreds = NULL;
@@ -937,12 +936,12 @@ ULONG WINAPI sendDataThread(LPVOID Param)
         sCreds = &hClientCreds;
     }
     
-    // local connection and send buffer
-    s = allocateBuffer(&Sizes, &buffer, &buffer_size);
-    if ( s != 0 )
+    // stream sizes are not known before the handshake
+    handshakeBuffer = (PBYTE)HeapAlloc(GetProcessHeap(), 0, IO_BUFFER_SIZE);
+    if ( handshakeBuffer == NULL )
     {
-        logger.logError(loggerId, s, "allocate send file buffer failed!\n");
         s = SCHAT_ERROR_NO_MEMORY;
+        logger.logError(loggerId, s, "allocate handshake buffer failed!\n");
         goto clean;
     }
 
@@ -956,8 +955,8 @@ ULONG WINAPI sendDataThread(LPVOID Param)
                 tp->ip, 
                 tp->port, 
                 tp->family, 
-                &ft_send_obj.Socket, 
-                &ft_send_obj.Context, 
+                &FtSendChannel.Socket, 
+                &FtSendChannel.Context, 
                 &hClientCreds,
                 other_ft_cert_hash
             );
@@ -973,11 +972,11 @@ ULONG WINAPI sendDataThread(LPVOID Param)
     {
         s = acceptTLSSocket(
                 ListenSocket, 
-                &ft_send_obj.Socket, 
-                &ft_send_obj.Context, 
+                &FtSendChannel.Socket, 
+                &FtSendChannel.Context, 
                 &hServerCreds, 
-                buffer, 
-                buffer_size,
+                handshakeBuffer, 
+                IO_BUFFER_SIZE,
                 other_ft_cert_hash,
                 &raddr,
                 &raddr_ln
@@ -1002,6 +1001,19 @@ ULONG WINAPI sendDataThread(LPVOID Param)
         goto clean;
     }
     
+    s = TlsChannel_setup(&FtSendChannel, FALSE);
+    if ( s != 0 )
+        goto clean;
+
+    // message buffer for the data blocks, encrypted by TlsChannel_send
+    buffer_size = FtSendChannel.Sizes.cbMaximumMessage;
+    buffer = (uint8_t*)HeapAlloc(GetProcessHeap(), 0, buffer_size);
+    if ( buffer == NULL )
+    {
+        s = SCHAT_ERROR_NO_MEMORY;
+        logger.logError(loggerId, s, "allocate send file buffer failed!\n");
+        goto clean;
+    }
     // send file info not until here
     // ...
 
@@ -1011,13 +1023,13 @@ ULONG WINAPI sendDataThread(LPVOID Param)
 
     other_name[0] = 0;
     s = receiveSChannelData(
-            ft_send_obj.Socket,
+            FtSendChannel.Socket,
             sCreds,
             cCreds,
-            &ft_send_obj.Context,
-            &Sizes,
-            buffer, 
-            buffer_size,
+            &FtSendChannel.Context,
+            &FtSendChannel.Sizes,
+            FtSendChannel.ReceiveBuffer, 
+            FtSendChannel.ReceiveBufferSize,
             engine_type,
             &running
         );
@@ -1050,10 +1062,10 @@ ULONG WINAPI sendDataThread(LPVOID Param)
     ft_send_obj.running = true;
     ft_send_mtx.unlock();
 
-    block_size = Sizes.cbMaximumMessage - sizeof(SCHAT_BASE_HEADER);
+    block_size = FtSendChannel.Sizes.cbMaximumMessage - sizeof(SCHAT_BASE_HEADER);
     nParts = tp->file_size / block_size;
     rest = tp->file_size % block_size;
-    cbMessage = Sizes.cbMaximumMessage;
+    cbMessage = FtSendChannel.Sizes.cbMaximumMessage;
     offset = 0;
 
     logger.logInfo(loggerId, 0, "nParts: 0x%zx\n", nParts);
@@ -1062,7 +1074,7 @@ ULONG WINAPI sendDataThread(LPVOID Param)
 
     for ( i = 0; i < nParts; i++ )
     {
-        message = (PSCHAT_FILE_DATA_HEADER)(buffer + Sizes.cbHeader);
+        message = (PSCHAT_FILE_DATA_HEADER)buffer;
         ZeroMemory(message, sizeof(SCHAT_FILE_DATA_HEADER));
         message->bh.type = MSG_TYPE_FILE_DATA;
         if ( ft_send_obj.flags&FT_FLAG_CANCEL
@@ -1092,15 +1104,7 @@ ULONG WINAPI sendDataThread(LPVOID Param)
 
         showProgress(offset, tp->file_size);
 
-        s = sendSChannelData(
-                (PUCHAR)message, 
-                (ULONG)message->bh.size, 
-                ft_send_obj.Socket, 
-                &ft_send_obj.Context,
-                &Sizes,
-                buffer,
-                buffer_size
-            );
+        s = TlsChannel_send(&FtSendChannel, message, (ULONG)message->bh.size);
         if ( s != 0 )
         {
             logger.logError(loggerId, s, "sending data\n");
@@ -1114,7 +1118,7 @@ ULONG WINAPI sendDataThread(LPVOID Param)
 
     if ( rest != 0 )
     {
-        message = (PSCHAT_FILE_DATA_HEADER)(buffer + Sizes.cbHeader);
+        message = (PSCHAT_FILE_DATA_HEADER)buffer;
         ZeroMemory(message, sizeof(SCHAT_FILE_DATA_HEADER));
         message->bh.type = MSG_TYPE_FILE_DATA;
         if ( ft_send_obj.flags&FT_FLAG_CANCEL )
@@ -1144,15 +1148,7 @@ ULONG WINAPI sendDataThread(LPVOID Param)
 
         showProgress(offset, tp->file_size);
 
-        s = sendSChannelData(
-                (PUCHAR)message, 
-                (ULONG)message->bh.size, 
-                ft_send_obj.Socket, 
-                &ft_send_obj.Context,
-                &Sizes,
-                buffer,
-                buffer_size
-            );
+        s = TlsChannel_send(&FtSendChannel, message, (ULONG)message->bh.size);
         if ( s != 0 )
         {
             logger.logError(loggerId, s, "sending data\n");
@@ -1182,13 +1178,13 @@ sending_finished:
     ft_send_mtx.unlock();
 
     s = receiveSChannelData(
-            ft_send_obj.Socket,
+            FtSendChannel.Socket,
             sCreds,
             cCreds,
-            &ft_send_obj.Context,
-            &Sizes,
-            buffer,
-            buffer_size,
+            &FtSendChannel.Context,
+            &FtSendChannel.Sizes,
+            FtSendChannel.ReceiveBuffer,
+            FtSendChannel.ReceiveBufferSize,
             engine_type,
             &ft_send_obj.running
         );
@@ -1234,7 +1230,9 @@ clean:
         free(tp);
     if ( buffer != NULL )
         HeapFree(GetProcessHeap(), 0, buffer);
-    cleanFtSendConnection(&ft_send_obj.Socket, &ft_send_obj.Context, engine_type);
+    if ( handshakeBuffer != NULL )
+        HeapFree(GetProcessHeap(), 0, handshakeBuffer);
+    cleanFtSendConnection(engine_type);
     ft_send_obj.thread_id = 0;
     ft_send_obj.flags = 0;
     ft_send_obj.running = false;
@@ -1243,19 +1241,20 @@ clean:
 }
 
 int cleanFtSendConnection(
-    SOCKET* Socket,
-    PCtxtHandle Context,
     int Type
 )
 {
     int s = 0;
+    PCredHandle creds = ( Type == ENGINE_TYPE_CLIENT ) ? &hClientCreds : &hServerCreds;
+
     logger.logInfo(loggerId, 0, "cleanFtSendConnection()\n");
-    s = Disconnect(Socket, &hClientCreds, Context, Type);
+    s = TlsChannel_disconnect(&FtSendChannel, creds, Type);
     if ( s != 0 )
         logger.logError(loggerId, s, "disconnecting ft from server failed.\n");
     else
         logger.logInfo(loggerId, 0, "Disconnected ft connection successfully.\n");
-
+    
+    TlsChannel_free(&FtSendChannel);
     initFTObject(&ft_send_obj);
 
     return s;
@@ -1287,7 +1286,8 @@ int cleanClient()
         // ConnectSocket is closed in Disconnect for sure
         //closeSocket(&ConnectSocket);
         closeSocket(&ListenSocket);
-        closeSocket(&ft_send_obj.Socket);
+        // unlocked on purpose: unblocks a blocking send/recv of the ft send thread
+        closeSocket(&FtSendChannel.Socket);
 
         HANDLE st = ft_send_obj.thread;
         if ( st )

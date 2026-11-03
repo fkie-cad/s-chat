@@ -6,13 +6,13 @@
 #include <shlwapi.h>
 
 #include <mutex>
+#include <new>
 
 #include "MessageHandler.h"
 
 #include "../dbg.h"
 #include "../schannel/TlsSock.h"
 #include "../files/Files.h"
-
 
 
 
@@ -29,14 +29,12 @@ static int handleFTStatusMessage(
 static int handleFileInfoMessage(
     _In_ PVOID data,
     _In_ ULONG dataSize,
-    _In_ SecPkgContext_StreamSizes* pSizes,
     _In_ INT type
 );
 
 static int handleFileDataMessage(
     _In_ PVOID data, 
     _In_ ULONG dataSize,
-    _In_ SecPkgContext_StreamSizes* pSizes,
     _Out_ bool* ft_finished
 );
 
@@ -59,6 +57,8 @@ int handleMessage(
     int s = 0;
     PSCHAT_BASE_HEADER bh = (PSCHAT_BASE_HEADER)data;
     bool ft_finished = false;
+
+    UNREFERENCED_PARAMETER(pSizes);
 
 #ifdef DEBUG_PRINT_MESSAGE
     logger.logInfo(loggerId, 0, "handleMessage %.*s:\n", 8, (CHAR*)&bh->type);
@@ -100,7 +100,6 @@ int handleMessage(
         s = handleFileInfoMessage(
                 data, 
                 dataSize,
-                pSizes,
                 type
             );
     }
@@ -109,7 +108,6 @@ int handleMessage(
         s = handleFileDataMessage(
                 data, 
                 dataSize,
-                pSizes,
                 &ft_finished
             );
     }
@@ -218,7 +216,6 @@ int handleFTStatusMessage(
 int handleFileInfoMessage(
     _In_ PVOID data,
     _In_ ULONG dataSize,
-    _In_ SecPkgContext_StreamSizes* pSizes,
     _In_ INT type
 )
 {
@@ -350,6 +347,16 @@ int handleFileInfoMessage(
         goto clean;
     }
     ZeroMemory(rtd, sizeof(FT_RECEIVE_THREAD_DATA));
+        
+    rtd->Channel = new (std::nothrow) TLS_CHANNEL;
+    if ( rtd->Channel == NULL )
+    {
+        s = SCHAT_ERROR_NO_MEMORY;
+#ifdef ERROR_PRINT
+        logger.logError(loggerId, s, "new TLS_CHANNEL failed\n");
+#endif
+        goto clean;
+    }
     
     reapRecvThread();
 
@@ -357,7 +364,6 @@ int handleFileInfoMessage(
     ft_recv_obj.running = true;
     if ( ft_recv_obj.thread_id == 0 )
     {
-        rtd->Sizes = pSizes;
         rtd->type = type;
         rtd->running = &ft_recv_obj.running;
         rtd->ftd = ftd;
@@ -402,7 +408,6 @@ clean:
 int handleFileDataMessage(
     _In_ PVOID data, 
     _In_ ULONG dataSize,
-    _In_ SecPkgContext_StreamSizes* pSizes,
     _Out_ bool* ft_finished
 )
 {
@@ -478,11 +483,7 @@ clean:
                 label,
                 name,
                 self,
-                rtd->Socket,
-                &rtd->Context,
-                pSizes,
-                rtd->pbIoBuffer,
-                rtd->cbIoBuffer
+                rtd->Channel
             );
         }
         *ft_finished = (ftd->file == NULL);
@@ -520,7 +521,7 @@ int cancelFileReceive()
     mtx.lock();
     ft_recv_obj.running = false;
     HANDLE t = ft_recv_obj.thread; // copy under lock
-    SOCKET s = rtd ? rtd->Socket : INVALID_SOCKET;
+    SOCKET s = (rtd && rtd->Channel) ? rtd->Channel->Socket : INVALID_SOCKET;
     mtx.unlock();
 
     if ( t != NULL )
@@ -575,9 +576,13 @@ int cleanFileReceive(bool Success)
 
     if ( r )
     {
-        disconnectFTRecvSocket(&r->Socket, &r->Context, &hServerCreds, r->type);
-        if ( r->pbIoBuffer )
-            HeapFree(GetProcessHeap(), 0, r->pbIoBuffer);
+        if ( r->Channel )
+        {
+            PCredHandle creds = (r->type == ENGINE_TYPE_CLIENT) ? &hClientCreds : &hServerCreds;
+            disconnectFTRecvSocket(r->Channel, creds, r->type);
+            TlsChannel_free(r->Channel);
+            delete r->Channel;
+        }
         free(r);
     }
 

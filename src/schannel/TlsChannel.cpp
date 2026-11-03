@@ -17,7 +17,7 @@ void TlsChannel_init(PTLS_CHANNEL Channel)
     Channel->ReceiveBufferSize = 0;
 }
 
-INT TlsChannel_setup(PTLS_CHANNEL Channel)
+INT TlsChannel_setup(PTLS_CHANNEL Channel, BOOL NonBlocking)
 {
     INT s = 0;
     u_long iMode = 1;
@@ -45,12 +45,14 @@ INT TlsChannel_setup(PTLS_CHANNEL Channel)
         return SCHAT_ERROR_NO_MEMORY;
     }
 
-    // unblock socket
-    s = ioctlsocket(Channel->Socket, FIONBIO, &iMode);
-    if ( s != 0 )
+    if ( NonBlocking )
     {
-        logger.logError(loggerId, getLastSError(), "ioctlsocket failed!\n");
-        return SCHAT_ERROR_IOCTL_SOCKET;
+        s = ioctlsocket(Channel->Socket, FIONBIO, &iMode);
+        if ( s != 0 )
+        {
+            logger.logError(loggerId, getLastSError(), "ioctlsocket failed!\n");
+            return SCHAT_ERROR_IOCTL_SOCKET;
+        }
     }
 
     return 0;

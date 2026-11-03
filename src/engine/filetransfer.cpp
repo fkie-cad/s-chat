@@ -25,7 +25,6 @@ void initFTObject(
 )
 {
     ZeroMemory(obj, sizeof(*obj));
-    obj->Socket = INVALID_SOCKET;
 }
 
 void showSentFileInfo(
@@ -67,11 +66,7 @@ void sendReceivedFileInfo(
     _In_ const char* label,
     _In_ const char* name,
     _In_ bool self,
-    _In_ SOCKET Socket,
-    _In_ PCtxtHandle Context,
-    _In_ SecPkgContext_StreamSizes* pSizes,
-    _In_ PBYTE pbIoBuffer,
-    _In_ ULONG cbIoBuffer
+    _In_ PTLS_CHANNEL Channel
 )
 {
     uint8_t hash[SHA256_BYTES_LN];
@@ -94,7 +89,12 @@ void sendReceivedFileInfo(
     size_t msgd_ln = 24+SHA256_STRING_BUFFER_LN + base_name_ln + (2*strlen(label));
     size_t msgb_size = sizeof(SCHAT_MESSAGE_HEADER)+msgd_ln;
     
-    PSCHAT_MESSAGE_HEADER message = (PSCHAT_MESSAGE_HEADER)(pbIoBuffer + pSizes->cbHeader);
+    PSCHAT_MESSAGE_HEADER message = (PSCHAT_MESSAGE_HEADER)malloc(msgb_size);
+    if ( message == NULL )
+    {
+        logger.logError(loggerId, SCHAT_ERROR_NO_MEMORY, "malloc message failed\n");
+        return;
+    }
     ZeroMemory(message, msgb_size);
     message->bh.size = msgb_size;
     message->bh.type = MSG_TYPE_TEXT;
@@ -111,20 +111,14 @@ void sendReceivedFileInfo(
     showMessages(message, self);
 
     // showMessages(msg, TRUE);
-    int n = sendSChannelData(
-        (PUCHAR)message, 
-        (ULONG)message->bh.size, 
-        Socket, 
-        Context,
-        pSizes,
-        pbIoBuffer,
-        cbIoBuffer
-    );
+    int n = TlsChannel_send(Channel, message, (ULONG)msgb_size);
     if ( n != 0 )
     {
         logger.logError(loggerId, n, "error sending data\n");
         //showInfoStatus("error sending data");
     }
+
+    free(message);
 }
 
 int sendAcceptedFileInfo(
@@ -132,11 +126,7 @@ int sendAcceptedFileInfo(
     _In_ const char* name,
     _In_ const char* path,
     _In_ size_t path_ln,
-    _In_ SOCKET Socket,
-    _In_ PCtxtHandle Context,
-    _In_ SecPkgContext_StreamSizes* pSizes,
-    _In_ PBYTE pbIoBuffer,
-    _In_ ULONG cbIoBuffer
+    _In_ PTLS_CHANNEL Channel
 )
 {
     int s = 0;
@@ -147,7 +137,13 @@ int sendAcceptedFileInfo(
     size_t msgb_size = sizeof(SCHAT_FILE_STATUS_HEADER) + base_name_ln;
     ULONG flag = Accepted ? MSG_FLAG_ACCEPT : MSG_FLAG_CANCEL;
 
-    PSCHAT_FILE_STATUS_HEADER message = (PSCHAT_FILE_STATUS_HEADER)(pbIoBuffer + pSizes->cbHeader);
+    PSCHAT_FILE_STATUS_HEADER message = (PSCHAT_FILE_STATUS_HEADER)malloc(msgb_size);
+    if ( message == NULL )
+    {
+        s = SCHAT_ERROR_NO_MEMORY;
+        logger.logError(loggerId, s, "malloc message failed\n");
+        return s;
+    }
     ZeroMemory(message, msgb_size);
     message->bh.size = msgb_size;
     message->bh.type = MSG_TYPE_FT_STATUS;
@@ -171,20 +167,14 @@ int sendAcceptedFileInfo(
         );
     }
 
-    s = sendSChannelData(
-            (PUCHAR)message, 
-            (ULONG)message->bh.size, 
-            Socket, 
-            Context,
-            pSizes,
-            pbIoBuffer,
-            cbIoBuffer
-        );
+    s = TlsChannel_send(Channel, message, (ULONG)msgb_size);
     if ( s != 0 )
     {
         logger.logError(loggerId, s, "error sending data\n");
         //showInfoStatus("error sending data");
     }
+
+    free(message);
 
     return s;
 }
@@ -231,12 +221,14 @@ ULONG WINAPI recvFTDataThread(
     
     SOCKADDR_STORAGE raddr;
     socklen_t raddr_ln;
+    PBYTE handshakeBuffer = NULL;
+    PTLS_CHANNEL channel = rtd->Channel;
 
-    s = allocateBuffer(rtd->Sizes, &rtd->pbIoBuffer, &rtd->cbIoBuffer);
-    if ( s != 0 )
+    handshakeBuffer = (PBYTE)HeapAlloc(GetProcessHeap(), 0, IO_BUFFER_SIZE);
+    if ( handshakeBuffer == NULL )
     {
-        logger.logError(loggerId, s, "allocate send file buffer failed!\n");
         s = SCHAT_ERROR_NO_MEMORY;
+        logger.logError(loggerId, s, "allocate handshake buffer failed!\n");
         goto clean;
     }
 
@@ -248,11 +240,11 @@ ULONG WINAPI recvFTDataThread(
         // accept blocking receive thread
         s = acceptTLSSocket(
                 ListenSocket, 
-                &rtd->Socket, 
-                &rtd->Context, 
+                &channel->Socket, 
+                &channel->Context, 
                 &hServerCreds, 
-                rtd->pbIoBuffer, 
-                rtd->cbIoBuffer,
+                handshakeBuffer, 
+                IO_BUFFER_SIZE,
                 other_ft_cert_hash,
                 &raddr,
                 &raddr_ln
@@ -270,8 +262,8 @@ ULONG WINAPI recvFTDataThread(
                 target_ip, 
                 target_port, 
                 family, 
-                &rtd->Socket, 
-                &rtd->Context, 
+                &channel->Socket, 
+                &channel->Context, 
                 &hClientCreds,
                 other_ft_cert_hash
             );
@@ -291,6 +283,10 @@ ULONG WINAPI recvFTDataThread(
         logger.logError(loggerId, s, "SCHAT_ERROR_FT_CERT_MISSMATCH\n");
         goto clean;
     }
+
+    s = TlsChannel_setup(channel, FALSE);
+    if ( s != 0 )
+        goto clean;
 
     //
     // msg box : accept file ?
@@ -315,11 +311,7 @@ ULONG WINAPI recvFTDataThread(
         rtd->name,
         rtd->ftd->path,
         rtd->ftd->path_ln,
-        rtd->Socket,
-        &rtd->Context,
-        rtd->Sizes,
-        rtd->pbIoBuffer,
-        rtd->cbIoBuffer
+        channel
     );
     
     if ( answer != IDYES || s != 0 )
@@ -340,13 +332,13 @@ ULONG WINAPI recvFTDataThread(
 
     *(rtd->running) = TRUE;
     s = receiveSChannelData(
-            rtd->Socket, 
+            channel->Socket, 
             &hServerCreds, 
             &hClientCreds, 
-            &rtd->Context, 
-            rtd->Sizes, 
-            rtd->pbIoBuffer, 
-            rtd->cbIoBuffer, 
+            &channel->Context, 
+            &channel->Sizes, 
+            channel->ReceiveBuffer, 
+            channel->ReceiveBufferSize, 
             rtd->type,
             rtd->running
         );
@@ -359,12 +351,14 @@ clean:
     if ( s != 0 )
         cleanFileReceive(false);
 
+    if ( handshakeBuffer != NULL )
+        HeapFree(GetProcessHeap(), 0, handshakeBuffer);
+
     return s;
 }
 
 int disconnectFTRecvSocket(
-    _Inout_ SOCKET* Socket,
-    _Inout_ PCtxtHandle Context,
+    _Inout_ PTLS_CHANNEL Channel,
     _In_ PCredHandle Creds,
     _In_ INT type
 )
@@ -373,9 +367,8 @@ int disconnectFTRecvSocket(
 #ifdef DEBUG_PRINT
         logger.logInfo(loggerId, 0, "disconnectFTRecvSocket\n");
 #endif
-        
-    //(Creds);(type);(Socket);
-    s = Disconnect(Socket, Creds, Context, type);
+    
+    s = TlsChannel_disconnect(Channel, Creds, type);
     
     if ( s == SEC_E_OK )
     {
@@ -386,14 +379,6 @@ int disconnectFTRecvSocket(
         logger.logError(loggerId, s, "Disconnecting from server\n");
     }
     
-    // Free SSPI context handle.
-    if ( Context->dwLower != 0 && Context->dwUpper != 0)
-    {
-        g_pSSPI->DeleteSecurityContext(Context);
-        Context->dwLower = 0;
-        Context->dwUpper = 0;
-    }
-
     showInfoStatus(SC_IS_FT_FINISHED);
 
     return s;

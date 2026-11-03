@@ -10,6 +10,7 @@
 #include <mutex>
 
 #include "../schannel/connection.h"
+#include "../schannel/TlsChannel.h"
 
 #define FT_INFO_LABEL_SENDING "sending"
 #define FT_INFO_LABEL_RECEIVED "received"
@@ -27,11 +28,7 @@ typedef struct _FILE_TRANSFER_DATA {
 typedef struct _FT_RECEIVE_THREAD_DATA {
     PFILE_TRANSFER_DATA ftd;
     const char* name;
-    SOCKET Socket;
-    CtxtHandle Context;
-    SecPkgContext_StreamSizes* Sizes;
-    PBYTE pbIoBuffer;
-    ULONG cbIoBuffer;
+    PTLS_CHANNEL Channel;
     INT type;
     BOOL* running;
 } FT_RECEIVE_THREAD_DATA, *PFT_RECEIVE_THREAD_DATA;
@@ -49,8 +46,6 @@ typedef struct _FT_SEND_THREAD_DATA {
 #define FT_FLAG_RUNNING (0x2)
 #define FT_FLAG_CANCEL  (0x4)
 typedef struct _FT_OBJECTS {
-    CtxtHandle Context; //
-    SOCKET Socket;
     HANDLE thread;
     ULONG thread_id;
     UINT32 flags;
@@ -96,11 +91,7 @@ void sendReceivedFileInfo(
     _In_ const char* label,
     _In_ const char* name,
     _In_ bool self,
-    _In_ SOCKET Socket,
-    _In_ PCtxtHandle phContext,
-    _In_ SecPkgContext_StreamSizes* pSizes,
-    _In_ PBYTE pbIoBuffer,
-    _In_ ULONG cbIoBuffer
+    _In_ PTLS_CHANNEL Channel
 );
 
 int sendAcceptedFileInfo(
@@ -108,11 +99,7 @@ int sendAcceptedFileInfo(
     _In_ const char* name,
     _In_ const char* path,
     _In_ size_t path_ln,
-    _In_ SOCKET Socket,
-    _In_ PCtxtHandle phContext,
-    _In_ SecPkgContext_StreamSizes* pSizes,
-    _In_ PBYTE pbIoBuffer,
-    _In_ ULONG cbIoBuffer
+    _In_ PTLS_CHANNEL Channel
 );
 
 int saveFile(
@@ -134,8 +121,7 @@ ULONG WINAPI recvFTDataThread(
  * Disconnect ft connection initiated by the receiving socket
  */
 int disconnectFTRecvSocket(
-    _Inout_ SOCKET* Socket,
-    _Inout_ PCtxtHandle Context,
+    _Inout_ PTLS_CHANNEL Channel,
     _In_ PCredHandle Creds,
     _In_ INT type
 );

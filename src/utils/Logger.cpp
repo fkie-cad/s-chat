@@ -221,7 +221,7 @@ int Logger::logError(size_t id, uint32_t code, const char *format, ...)
             s = GetLastError();
             StringUtil::getFormatedTime(fts, FORMATED_TIME_STAMP_SIZE);
             bWritten = sprintf_s(sBuffer, LOG_BUFFER_SIZE, " [%s]\nError (0x%x): Allocating log buffer failed!\n", fts, s);
-            writeBuffer(file, sBuffer, bWritten);
+            write(id, sBuffer, bWritten);
             return s;
         }
         buffer = dBuffer;
