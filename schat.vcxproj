@@ -173,7 +173,6 @@
     <ClCompile Include="src\gui\dialogs\AboutDialog.cpp;" />
     <ClCompile Include="src\gui\dialogs\BasicDialog.cpp;" />
     <ClCompile Include="src\gui\dialogs\ConfirmCloseDialog.cpp;" />
-    <!--<ClCompile Include="src\gui\dialogs\CDialogEventHandler.cpp;" />-->
     <ClCompile Include="src\gui\dialogs\ConnectionDataDialog.cpp;" />
     <ClCompile Include="src\gui\dialogs\FileSelector.cpp;" />
     <ClCompile Include="src\gui\dialogs\FileTransferDialog.cpp;" />
@@ -188,6 +187,7 @@
     <ClCompile Include="src\net\winSock.cpp;" />
     <ClCompile Include="src\schannel\common.cpp;" />
     <ClCompile Include="src\schannel\connection.cpp;" />
+    <ClCompile Include="src\schannel\TlsChannel.cpp;" />
     <ClCompile Include="src\schannel\TlsSock.cpp;" />
     <ClCompile Include="src\utils\Converter.cpp;" />
     <ClCompile Include="src\utils\ConfigFileParser.cpp;" />

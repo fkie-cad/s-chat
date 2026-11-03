@@ -1,0 +1,63 @@
+#ifndef TLS_CHANNEL_H
+#define TLS_CHANNEL_H
+
+#include <mutex>
+
+#include "connection.h"
+
+
+
+/**
+ * One TLS connection with its own context, stream sizes and buffers.
+ * setup, send, disconnect, free and init are serialized by SendMtx.
+ * Only one thread may receive on a channel.
+ * Never ZeroMemory this struct (std::mutex), use TlsChannel_init.
+ */
+typedef struct _TLS_CHANNEL {
+    SOCKET Socket = INVALID_SOCKET;
+    CtxtHandle Context = {0};
+    SecPkgContext_StreamSizes Sizes = {0};
+    PBYTE SendBuffer = NULL;
+    ULONG SendBufferSize = 0;
+    PBYTE ReceiveBuffer = NULL;
+    ULONG ReceiveBufferSize = 0;
+    std::mutex SendMtx;
+} TLS_CHANNEL, *PTLS_CHANNEL;
+
+
+
+void TlsChannel_init(
+    _Inout_ PTLS_CHANNEL Channel
+);
+
+/**
+ * Read stream sizes, allocate buffers and unblock the socket.
+ * Call after the handshake, before receiving.
+ */
+INT TlsChannel_setup(
+    _Inout_ PTLS_CHANNEL Channel
+);
+
+/**
+ * Copy Message into the send buffer, encrypt and send it.
+ */
+INT TlsChannel_send(
+    _Inout_ PTLS_CHANNEL Channel,
+    _In_ PVOID Message,
+    _In_ ULONG MessageSize
+);
+
+LONG TlsChannel_disconnect(
+    _Inout_ PTLS_CHANNEL Channel,
+    _In_ PCredHandle Creds,
+    _In_ ULONG Type
+);
+
+/**
+ * Free buffers and delete the security context.
+ */
+void TlsChannel_free(
+    _Inout_ PTLS_CHANNEL Channel
+);
+
+#endif

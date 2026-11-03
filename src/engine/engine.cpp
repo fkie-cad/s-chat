@@ -23,6 +23,7 @@
 #include "engine.h"
 #include "../schannel/common.h"
 #include "../schannel/TlsSock.h"
+#include "../schannel/TlsChannel.h"
 #include "../crypto/windows/HasherCNG.h"
 #include "../files/Files.h"
 #include "filetransfer.h"
@@ -31,7 +32,7 @@
 
 
 
-static SOCKET ConnectSocket = INVALID_SOCKET;
+static TLS_CHANNEL MainChannel;
 SOCKET ListenSocket = INVALID_SOCKET;
 
 char target_ip[MAX_IP_STR_LN] = {0};
@@ -46,8 +47,6 @@ APP_CONFIG EngineConfig = {0};
 
 int last_type = 0;
 
-static UCHAR gBuffer[IO_BUFFER_SIZE];
-
 FT_SEND_OBJECTS ft_send_obj;
 FT_RECV_OBJECTS ft_recv_obj;
 std::mutex ft_send_mtx; // initialization problem, when in FT_SOBJECTS
@@ -59,15 +58,6 @@ HCERTSTORE hMyCertStore = NULL;
 //BOOL fContextInitialized = false; //
 CredHandle hClientCreds; //
 CredHandle hServerCreds;
-CtxtHandle hContext; //
-//BOOL cCredsInitialized = false;
-//BOOL sCredsInitialized = false; //
-
-SecPkgContext_StreamSizes Sizes; //
-PBYTE SendBuffer = NULL;
-ULONG SendBufferSize = 0;
-PBYTE ReceiveBuffer = NULL;
-ULONG ReceiveBufferSize = 0;
 
 BOOL fClientAuth = true;
 
@@ -101,7 +91,7 @@ void initFTObject(
 
 void initObjects()
 {
-    ZeroMemory(&hContext, sizeof(hContext));
+    TlsChannel_init(&MainChannel);
     ZeroMemory(&hClientCreds, sizeof(hClientCreds));
     ZeroMemory(&hServerCreds, sizeof(hServerCreds));
     initFTObject(&ft_send_obj);
@@ -117,7 +107,6 @@ int initClient(
 {
     int s = 0;
     PADDRINFOA addr_info = NULL;
-    u_long iMode = 1;
 
     StringCbPrintfA(target_ip, sizeof(target_ip), "%s", Ip);
     StringCbPrintfA(target_port, sizeof(target_port), "%s", Port);
@@ -187,8 +176,8 @@ int initClient(
             Ip, 
             Port, 
             family, 
-            &ConnectSocket, 
-            &hContext, 
+            &MainChannel.Socket, 
+            &MainChannel.Context, 
             &hClientCreds,
             other_cert_hash
         );
@@ -200,37 +189,9 @@ int initClient(
     hashToString(other_cert_hash, CERT_HASH_BYTES_LN, hash, CERT_HASH_STRING_BUFFER_LN);
     showCertSha(hash);
 
-    s = readStreamEncryptionProperties(&Sizes, &hContext);
+    s = TlsChannel_setup(&MainChannel);
     if ( s != 0 )
-    {
-        logger.logError(loggerId, s, "readStreamEncryptionProperties failed!\n");
-        s = SCHAT_ERROR_GET_SIZES;
         goto clean;
-    }
-
-    s = allocateBuffer(&Sizes, &SendBuffer, &SendBufferSize);
-    if ( s != 0 )
-    {
-        logger.logError(loggerId, s, "allocate SendBuffer failed!\n");
-        s = SCHAT_ERROR_NO_MEMORY;
-        goto clean;
-    }
-    s = allocateBuffer(&Sizes, &ReceiveBuffer, &ReceiveBufferSize);
-    if ( s != 0 )
-    {
-        logger.logError(loggerId, s, "allocate ReceiveBuffer failed!\n");
-        s = SCHAT_ERROR_NO_MEMORY;
-        goto clean;
-    }
-
-    // unblock socket
-    s = ioctlsocket(ConnectSocket, FIONBIO, &iMode);
-    if ( s != 0 )
-    {
-        logger.logError(loggerId, getLastSError(), "ioctlsocket failed!\n");
-        s = SCHAT_ERROR_IOCTL_SOCKET;
-        goto clean;
-    }
 
     engine_type = ENGINE_TYPE_CLIENT;
 
@@ -398,20 +359,28 @@ int handleConnection(
     int s = 0;
     int i;
 
-    u_long iMode = 1;
+    PBYTE handshakeBuffer = NULL;
     SOCKADDR_STORAGE raddr = { 0 };
     socklen_t raddr_ln = 0;
     PSOCKADDR addr4 = NULL;
     PSOCKADDR_IN6 addr6 = NULL;
     uint16_t port = 0;
     
+    handshakeBuffer = (PBYTE)HeapAlloc(GetProcessHeap(), 0, IO_BUFFER_SIZE);
+    if ( handshakeBuffer == NULL )
+    {
+        s = SCHAT_ERROR_NO_MEMORY;
+        logger.logError(loggerId, s, "allocate handshake buffer failed!\n");
+        goto clean;
+    }
+
     s = acceptTLSSocket(
             ListenSocket, 
-            &ConnectSocket, 
-            &hContext, 
+            &MainChannel.Socket, 
+            &MainChannel.Context, 
             &hServerCreds, 
-            gBuffer, 
-            sizeof(gBuffer),
+            handshakeBuffer, 
+            IO_BUFFER_SIZE,
             other_cert_hash,
             &raddr,
             &raddr_ln
@@ -464,37 +433,9 @@ int handleConnection(
     showCertSha(hash);
 #endif
 
-    s = readStreamEncryptionProperties(&Sizes, &hContext);
+    s = TlsChannel_setup(&MainChannel);
     if ( s != 0 )
-    {
-        logger.logError(loggerId, s, "readStreamEncryptionProperties failed!\n");
-        s = SCHAT_ERROR_GET_SIZES;
         goto clean;
-    }
-
-    s = allocateBuffer(&Sizes, &SendBuffer, &SendBufferSize);
-    if ( s != 0 )
-    {
-        logger.logError(loggerId, s, "allocate SendBuffer failed!\n");
-        s = SCHAT_ERROR_NO_MEMORY;
-        goto clean;
-    }
-    s = allocateBuffer(&Sizes, &ReceiveBuffer, &ReceiveBufferSize);
-    if ( s != 0 )
-    {
-        logger.logError(loggerId, s, "allocate ReceiveBuffer failed!\n");
-        s = SCHAT_ERROR_NO_MEMORY;
-        goto clean;
-    }
-
-    // unblock socket
-    s = ioctlsocket(ConnectSocket, FIONBIO, &iMode);
-    if ( s != 0 )
-    {
-        logger.logError(loggerId, getLastSError(), "ioctlsocket failed\n");
-        s = SCHAT_ERROR_IOCTL_SOCKET;
-        goto clean;
-    }
 
 #ifdef GUI
     showConnStatus("Connected");
@@ -523,7 +464,7 @@ int handleConnection(
 clean:
     client_cancelFileTransfer();
 
-    s = Disconnect(&ConnectSocket, &hServerCreds, &hContext, ENGINE_TYPE_SERVER);
+    s = TlsChannel_disconnect(&MainChannel, &hServerCreds, ENGINE_TYPE_SERVER);
 
     if ( s != SEC_E_OK )
     {
@@ -533,13 +474,10 @@ clean:
     // closed by Disconect for sure
     //closeSocket(&ConnectSocket);
 
-    if ( SendBuffer != NULL )
-        HeapFree(GetProcessHeap(), 0, SendBuffer);
-    SendBuffer = NULL;
+    TlsChannel_free(&MainChannel);
 
-    if ( ReceiveBuffer != NULL )
-        HeapFree(GetProcessHeap(), 0, ReceiveBuffer);
-    ReceiveBuffer = NULL;
+    if ( handshakeBuffer != NULL )
+        HeapFree(GetProcessHeap(), 0, handshakeBuffer);
 
     last_type = 0;
 
@@ -632,13 +570,13 @@ int receiveMessages(
 
     receiving = true;
     s = receiveSChannelData(
-        ConnectSocket, 
+        MainChannel.Socket, 
         sCreds, 
         cCreds, 
-        &hContext, 
-        &Sizes, 
-        ReceiveBuffer, 
-        ReceiveBufferSize,
+        &MainChannel.Context, 
+        &MainChannel.Sizes, 
+        MainChannel.ReceiveBuffer, 
+        MainChannel.ReceiveBufferSize,
         engine_type,
         &receiving
     );
@@ -715,7 +653,7 @@ int client_sendMessage(
     //if ( !logInitialized )
     //    initLog(REL_NAME);
 
-    if ( ConnectSocket == INVALID_SOCKET )
+    if ( MainChannel.Socket == INVALID_SOCKET )
     {
         s = SCHAT_ERROR_INVALID_SOCKET;
         logger.logError(loggerId, s, "ConnectSocket invalid\n");
@@ -723,14 +661,20 @@ int client_sendMessage(
     }
     //uint32_t max_data_size = Sizes.cbMaximumMessage - sizeof(MESSAGE_HEADER);
     uint32_t cbMessage = sizeof(SCHAT_MESSAGE_HEADER) + MsgLen;
-    if ( cbMessage >= Sizes.cbMaximumMessage )
+    if ( cbMessage >= MainChannel.Sizes.cbMaximumMessage )
     {
         s = SCHAT_ERROR_MESSAGE_TOO_BIG;
         logger.logError(loggerId, s, "msg too big\n");
         return s;
     }
     
-    PSCHAT_MESSAGE_HEADER message = (PSCHAT_MESSAGE_HEADER)(SendBuffer + Sizes.cbHeader);
+    PSCHAT_MESSAGE_HEADER message = (PSCHAT_MESSAGE_HEADER)malloc(cbMessage);
+    if ( message == NULL )
+    {
+        s = SCHAT_ERROR_NO_MEMORY;
+        logger.logError(loggerId, s, "malloc message failed\n");
+        return s;
+    }
     ZeroMemory(message, sizeof(SCHAT_MESSAGE_HEADER));
     message->bh.size = cbMessage;
     message->bh.type = MSG_TYPE_TEXT;
@@ -747,20 +691,14 @@ int client_sendMessage(
 #endif
 
     // send to recipient
-    int n = sendSChannelData(
-        (PUCHAR)message, 
-        (ULONG)message->bh.size, 
-        ConnectSocket, 
-        &hContext,
-        &Sizes,
-        SendBuffer,
-        SendBufferSize
-    );
-    if ( n != 0 )
+    s = TlsChannel_send(&MainChannel, message, cbMessage);
+    if ( s != 0 )
     {
-        logger.logError(loggerId, n, "error sending data\n");
+        logger.logError(loggerId, s, "error sending data\n");
     }
-    return n;
+
+    free(message);
+    return s;
 }
 
 
@@ -794,11 +732,12 @@ int client_sendFile(
     ULONG full_path_ln;
     ULONG base_name_ln;
     uint8_t hash[SHA256_BYTES_LN];
+    UCHAR infoBuffer[sizeof(SCHAT_FILE_INFO_HEADER) + MAX_PATH];
 
     //
     // check status
 
-    if ( ConnectSocket == INVALID_SOCKET )
+    if ( MainChannel.Socket == INVALID_SOCKET )
     {
         s = SCHAT_ERROR_INVALID_SOCKET;
         logger.logError(loggerId, s, "ConnectSocket invalid\n");
@@ -806,40 +745,8 @@ int client_sendFile(
     }
     
     //
-    // check params
-
-    //if ( ip == NULL || strlen(ip) == 0 )
-    //{
-    //    StringCbPrintfA(target_ip, sizeof(target_ip), "%s", ip);
-    //    s = SCHAT_ERROR_NO_IP;
-    //    logger.logError(loggerId, s, "No ip!\n");
-    //    goto clean;
-    //}
-
-    //if ( family_ != AF_INET && family_ != AF_INET6 )
-    //{
-    //    s = SCHAT_ERROR_WRONG_IPV;
-    //    logger.logError(loggerId, s, "Wrong ip version!\n");
-    //    goto clean;
-    //}
-
-    //if ( port == NULL || strlen(port) == 0 )
-    //{
-    //    s = SCHAT_ERROR_NO_PORT;
-    //    logger.logError(loggerId, s, "No port!\n");
-    //    goto clean;
-    //}
-    
-    // should be set already
-    //StringCbPrintfA(target_ip, sizeof(target_ip), "%s", ip);
-    //StringCbPrintfA(target_port, sizeof(target_port), "%s", port);
-    //family = family_;
-
-
-    //
     // fill header
-
-    if ( sizeof(SCHAT_FILE_INFO_HEADER) + PathLen >= Sizes.cbMaximumMessage )
+    if ( sizeof(SCHAT_FILE_INFO_HEADER) + PathLen >= MainChannel.Sizes.cbMaximumMessage )
     {
         s = SCHAT_ERROR_PATH_TOO_LONG;
         logger.logError(loggerId, s, "File path too long\n");
@@ -889,8 +796,8 @@ int client_sendFile(
     //
     // send info header to the other side
     // TODO: move after the call to connect/create a ft socket
-
-    message = (PSCHAT_FILE_INFO_HEADER)(SendBuffer + Sizes.cbHeader);
+    
+    message = (PSCHAT_FILE_INFO_HEADER)infoBuffer;
     ZeroMemory(message, sizeof(SCHAT_FILE_INFO_HEADER));
     cbMessage = sizeof(SCHAT_FILE_INFO_HEADER) + base_name_ln;
     message->bh.size = cbMessage;
@@ -911,15 +818,7 @@ int client_sendFile(
     printBytes(message->sha256, SHA256_BYTES_LN, 0, "");
 #endif
 
-    s = sendSChannelData(
-        (PUCHAR)message, 
-        (ULONG)message->bh.size, 
-        ConnectSocket, 
-        &hContext,
-        &Sizes,
-        SendBuffer,
-        SendBufferSize
-    );
+    s = TlsChannel_send(&MainChannel, message, cbMessage);
     if ( s != 0 )
     {
         logger.logError(loggerId, s, "error sending data\n");
@@ -1021,6 +920,8 @@ ULONG WINAPI sendDataThread(LPVOID Param)
     
     SOCKADDR_STORAGE raddr;
     socklen_t raddr_ln;
+    // local copy: the ft connection reuses the stream sizes of the main connection
+    SecPkgContext_StreamSizes Sizes = MainChannel.Sizes;
 
     PCredHandle cCreds = NULL;
     PCredHandle sCreds = NULL;
@@ -1400,7 +1301,7 @@ int cleanClient()
         receiving = false;
         listening = false;
 
-        s = Disconnect(&ConnectSocket, &hClientCreds, &hContext, engine_type);
+        s = TlsChannel_disconnect(&MainChannel, &hClientCreds, engine_type);
         if ( s != 0 )
         {
             logger.logError(loggerId, s, "disconnecting from server failed\n");
@@ -1411,18 +1312,10 @@ int cleanClient()
     }
     wsaStarted = false;
     logger.logInfo(loggerId, 0, "cleanClient()\n");
-    SChannel_clean(&hContext, &hClientCreds, &hServerCreds, &hMyCertStore);
+    TlsChannel_free(&MainChannel);
+    SChannel_clean(NULL, &hClientCreds, &hServerCreds, &hMyCertStore);
 
     engine_type = ENGINE_TYPE_NONE;
-    
-
-    if ( SendBuffer != NULL )
-        HeapFree(GetProcessHeap(), 0, SendBuffer);
-    SendBuffer = NULL;
-
-    if ( ReceiveBuffer != NULL )
-        HeapFree(GetProcessHeap(), 0, ReceiveBuffer);
-    ReceiveBuffer = NULL;
     
     last_type = 0;
 
