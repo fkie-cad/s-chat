@@ -23,18 +23,21 @@ static int handleTextMessage(
 
 static int handleFTStatusMessage(
     _In_ PVOID data,
-    _In_ ULONG dataSize
+    _In_ ULONG dataSize,
+    _In_ PPEER_SESSION Session
 );
 
 static int handleFileInfoMessage(
     _In_ PVOID data,
     _In_ ULONG dataSize,
+    _In_ PPEER_SESSION Session,
     _In_ INT type
 );
 
 static int handleFileDataMessage(
     _In_ PVOID data, 
     _In_ ULONG dataSize,
+    _In_ PPEER_SESSION Session,
     _Out_ bool* ft_finished
 );
 
@@ -49,7 +52,7 @@ static std::mutex mtx;
 int handleMessage(
     _In_ PVOID data, 
     _In_ ULONG dataSize,
-    _In_ SecPkgContext_StreamSizes* pSizes,
+    _In_opt_ PVOID UserData,
     _In_ ULONG type,
     _Inout_ BOOL* running
 )
@@ -58,7 +61,7 @@ int handleMessage(
     PSCHAT_BASE_HEADER bh = (PSCHAT_BASE_HEADER)data;
     bool ft_finished = false;
 
-    UNREFERENCED_PARAMETER(pSizes);
+    PPEER_SESSION session = (PPEER_SESSION)UserData;
 
 #ifdef DEBUG_PRINT_MESSAGE
     logger.logInfo(loggerId, 0, "handleMessage %.*s:\n", 8, (CHAR*)&bh->type);
@@ -92,7 +95,8 @@ int handleMessage(
     {
         s = handleFTStatusMessage(
                 data, 
-                dataSize
+                dataSize,
+                session
             );
     }
     else if ( bh->type == MSG_TYPE_FILE_INFO )
@@ -100,6 +104,7 @@ int handleMessage(
         s = handleFileInfoMessage(
                 data, 
                 dataSize,
+                session,
                 type
             );
     }
@@ -108,6 +113,7 @@ int handleMessage(
         s = handleFileDataMessage(
                 data, 
                 dataSize,
+                session,
                 &ft_finished
             );
     }
@@ -164,7 +170,8 @@ int handleTextMessage(
 
 int handleFTStatusMessage(
     _In_ PVOID data,
-    _In_ ULONG dataSize
+    _In_ ULONG dataSize,
+    _In_ PPEER_SESSION Session
 )
 {
     int s = 0;
@@ -186,11 +193,11 @@ int handleFTStatusMessage(
     message->base_name[message->base_name_ln] = 0;
 
     // fills other name for sender side
-    s = StringCchPrintfA(other_name, MAX_NAME_LN, "%s", message->name);
+    s = StringCchPrintfA(Session->Name, MAX_NAME_LN, "%s", message->name);
     if ( s != 0 )
         return s;
 
-    other_name[MAX_NAME_LN-1] = 0;
+    Session->Name[MAX_NAME_LN-1] = 0;
 
     if ( message->bh.flags & MSG_FLAG_CANCEL )
     {
@@ -216,6 +223,7 @@ int handleFTStatusMessage(
 int handleFileInfoMessage(
     _In_ PVOID data,
     _In_ ULONG dataSize,
+    _In_ PPEER_SESSION Session,
     _In_ INT type
 )
 {
@@ -319,8 +327,8 @@ int handleFileInfoMessage(
     ftd->written = 0;
     
     // fills other name for receiver side
-    strcpy_s(other_name, MAX_NAME_LN, info->name);
-    other_name[MAX_NAME_LN-1] = 0;
+    strcpy_s(Session->Name, MAX_NAME_LN, info->name);
+    Session->Name[MAX_NAME_LN-1] = 0;
 
 #ifdef DEBUG_PRINT_MESSAGE
     logger.logInfo(loggerId, 0, "%s : base_name: %s, size: 0x%zx\n", info->name, info->base_name, info->file_size);
@@ -368,6 +376,7 @@ int handleFileInfoMessage(
         rtd->running = &ft_recv_obj.running;
         rtd->ftd = ftd;
         rtd->name = EngineConfig.Nick;
+        rtd->Session = Session;
 
         ft_recv_obj.thread = CreateThread(
                                 NULL,      // default security attributes
@@ -408,6 +417,7 @@ clean:
 int handleFileDataMessage(
     _In_ PVOID data, 
     _In_ ULONG dataSize,
+    _In_ PPEER_SESSION Session,
     _Out_ bool* ft_finished
 )
 {
@@ -473,7 +483,7 @@ clean:
     if ( s != 0 || ftd->file == NULL )
     {
         const char* label = (s==0)?FT_INFO_LABEL_RECEIVED:FT_INFO_LABEL_CANCELED;
-        const char* name = (s==SCHAT_ERROR_FT_CANCELED) ? other_name : EngineConfig.Nick;
+        const char* name = (s==SCHAT_ERROR_FT_CANCELED) ? Session->Name : EngineConfig.Nick;
         bool self = (s==SCHAT_ERROR_FT_CANCELED) ? false : true;
         //if ( s == 0 )
         {

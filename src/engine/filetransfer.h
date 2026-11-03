@@ -11,6 +11,7 @@
 
 #include "../schannel/connection.h"
 #include "../schannel/TlsChannel.h"
+#include "PeerSession.h"
 
 #define FT_INFO_LABEL_SENDING "sending"
 #define FT_INFO_LABEL_RECEIVED "received"
@@ -29,6 +30,7 @@ typedef struct _FT_RECEIVE_THREAD_DATA {
     PFILE_TRANSFER_DATA ftd;
     const char* name;
     PTLS_CHANNEL Channel;
+    PPEER_SESSION Session;
     INT type;
     BOOL* running;
 } FT_RECEIVE_THREAD_DATA, *PFT_RECEIVE_THREAD_DATA;
@@ -39,6 +41,7 @@ typedef struct _FT_SEND_THREAD_DATA {
     size_t file_size;
     ADDRESS_FAMILY family;
     size_t path_ln;
+    PPEER_SESSION Session;
     char path[1];
 } FT_SEND_THREAD_DATA, *PFT_SEND_THREAD_DATA;
 
@@ -58,12 +61,6 @@ FT_RECV_OBJECTS, *PFT_RECV_OBJECTS;
 #include "../utils/Logger.h"
 extern Logger logger;
 extern size_t loggerId;
-
-extern char target_ip[MAX_IP_STR_LN];
-extern char target_port[MAX_PORT_STR_LN];
-extern ADDRESS_FAMILY family;
-
-extern uint8_t other_cert_hash[CERT_HASH_BYTES_LN];
 
 extern CredHandle hClientCreds;
 extern CredHandle hServerCreds;

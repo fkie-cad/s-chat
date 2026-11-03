@@ -223,6 +223,7 @@ ULONG WINAPI recvFTDataThread(
     socklen_t raddr_ln;
     PBYTE handshakeBuffer = NULL;
     PTLS_CHANNEL channel = rtd->Channel;
+    PPEER_SESSION session = rtd->Session;
 
     handshakeBuffer = (PBYTE)HeapAlloc(GetProcessHeap(), 0, IO_BUFFER_SIZE);
     if ( handshakeBuffer == NULL )
@@ -259,9 +260,9 @@ ULONG WINAPI recvFTDataThread(
     else if ( rtd->type == ENGINE_TYPE_CLIENT )
     {
         s = connectTLSSocket(
-                target_ip, 
-                target_port, 
-                family, 
+                session->Ip, 
+                session->Port, 
+                session->Family, 
                 &channel->Socket, 
                 &channel->Context, 
                 &hClientCreds,
@@ -277,7 +278,7 @@ ULONG WINAPI recvFTDataThread(
     }
 
     // compare ft certificate hash to main connection certificate
-    if ( memcmp(other_cert_hash, other_ft_cert_hash, CERT_HASH_BYTES_LN) != 0 )
+    if ( memcmp(session->CertHash, other_ft_cert_hash, CERT_HASH_BYTES_LN) != 0 )
     {
         s = SCHAT_ERROR_FT_CERT_MISSMATCH;
         logger.logError(loggerId, s, "SCHAT_ERROR_FT_CERT_MISSMATCH\n");
@@ -336,7 +337,7 @@ ULONG WINAPI recvFTDataThread(
             &hServerCreds, 
             &hClientCreds, 
             &channel->Context, 
-            &channel->Sizes, 
+            session, 
             channel->ReceiveBuffer, 
             channel->ReceiveBufferSize, 
             rtd->type,

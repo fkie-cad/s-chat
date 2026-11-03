@@ -32,17 +32,9 @@
 
 
 
-static TLS_CHANNEL MainChannel;
-static TLS_CHANNEL FtSendChannel;
+static PEER_SESSION Peer;
 SOCKET ListenSocket = INVALID_SOCKET;
 
-char target_ip[MAX_IP_STR_LN] = {0};
-//static char* connected_ip = NULL;
-//static char* connected_port = NULL;
-char target_port[MAX_PORT_STR_LN] = {0};
-ADDRESS_FAMILY family = AF_UNSPEC;
-char other_name[MAX_NAME_LN];
-uint8_t other_cert_hash[CERT_HASH_BYTES_LN];
 static int engine_type = ENGINE_TYPE_NONE;
 APP_CONFIG EngineConfig = {0};
 
@@ -64,7 +56,6 @@ BOOL fClientAuth = true;
 
 static BOOL wsaStarted = false;
 //static BOOL logInitialized = false;
-static BOOL receiving = false;
 static BOOL listening = false;
 
 #include "../guiBridge.h"
@@ -78,6 +69,7 @@ ULONG WINAPI sendDataThread(
     LPVOID lpParam
 );
 int cleanFtSendConnection(
+    PPEER_SESSION Session,
     int Type
 );
 
@@ -88,10 +80,21 @@ void initFTObject(
 
 
 
+static void initPeerSession(PPEER_SESSION Session)
+{
+    TlsChannel_init(&Session->Channel);
+    TlsChannel_init(&Session->FtSendChannel);
+    ZeroMemory(Session->Ip, sizeof(Session->Ip));
+    ZeroMemory(Session->Port, sizeof(Session->Port));
+    Session->Family = AF_UNSPEC;
+    ZeroMemory(Session->CertHash, sizeof(Session->CertHash));
+    ZeroMemory(Session->Name, sizeof(Session->Name));
+    Session->Receiving = FALSE;
+}
+
 void initObjects()
 {
-    TlsChannel_init(&MainChannel);
-    TlsChannel_init(&FtSendChannel);
+    initPeerSession(&Peer);
     ZeroMemory(&hClientCreds, sizeof(hClientCreds));
     ZeroMemory(&hServerCreds, sizeof(hServerCreds));
     initFTObject(&ft_send_obj);
@@ -108,15 +111,11 @@ int initClient(
     int s = 0;
     PADDRINFOA addr_info = NULL;
 
-    StringCbPrintfA(target_ip, sizeof(target_ip), "%s", Ip);
-    StringCbPrintfA(target_port, sizeof(target_port), "%s", Port);
-    family = Family;
-
     //initLog("client");
     logger.logInfo(loggerId, 0, "initClient\n");
     logger.logInfo(loggerId, 0, "  ip: %s\n", Ip);
     logger.logInfo(loggerId, 0, "  port: %s\n", Port);
-    logger.logInfo(loggerId, 0, "  family: %u\n", family);
+    logger.logInfo(loggerId, 0, "  family: %u\n", Family);
     logger.logInfo(loggerId, 0, "  cert: %s\n", CertName);
     //logger.logInfo(loggerId, 0, " - dp level: %u\n", DEBUG_PRINT);
 
@@ -127,7 +126,7 @@ int initClient(
         return s;
     }
 
-    if ( family != AF_INET && family != AF_INET6 )
+    if ( Family != AF_INET && Family != AF_INET6 )
     {
         s = SCHAT_ERROR_WRONG_IPV;
         logger.logError(loggerId, s, "Wrong ip version!\n");
@@ -149,7 +148,10 @@ int initClient(
     }
 
     initObjects();
-    
+    StringCbPrintfA(Peer.Ip, sizeof(Peer.Ip), "%s", Ip);
+    StringCbPrintfA(Peer.Port, sizeof(Peer.Port), "%s", Port);
+    Peer.Family = Family;
+
     if ( !initSecurityInterface() )
     {
         s = SCHAT_ERROR_INIT_SEC_INTERFACE;
@@ -175,21 +177,21 @@ int initClient(
     s = connectTLSSocket(
             Ip, 
             Port, 
-            family, 
-            &MainChannel.Socket, 
-            &MainChannel.Context, 
+            Family, 
+            &Peer.Channel.Socket, 
+            &Peer.Channel.Context, 
             &hClientCreds,
-            other_cert_hash
+            Peer.CertHash
         );
     if ( s != 0 )
         goto clean;
     wsaStarted = true;
     
     char hash[CERT_HASH_STRING_BUFFER_LN];
-    hashToString(other_cert_hash, CERT_HASH_BYTES_LN, hash, CERT_HASH_STRING_BUFFER_LN);
+    hashToString(Peer.CertHash, CERT_HASH_BYTES_LN, hash, CERT_HASH_STRING_BUFFER_LN);
     showCertSha(hash);
 
-    s = TlsChannel_setup(&MainChannel, TRUE);
+    s = TlsChannel_setup(&Peer.Channel, TRUE);
     if ( s != 0 )
         goto clean;
 
@@ -217,7 +219,6 @@ int initServer(
     int s = 0;
     //target_ip = ip;
     //target_port = port;
-    family = Family;
     int iOptval = 1;
     
     PADDRINFOA addr_info = NULL;
@@ -226,7 +227,7 @@ int initServer(
     logger.logInfo(loggerId, 0, "initServer\n");
     logger.logInfo(loggerId, 0, "  ip: %s\n", Ip);
     logger.logInfo(loggerId, 0, "  port: %s\n", Port);
-    logger.logInfo(loggerId, 0, "  family: %u\n", family);
+    logger.logInfo(loggerId, 0, "  family: %u\n", Family);
     logger.logInfo(loggerId, 0, "  cert: %s\n", CertName);
 
     // may be empty for servers
@@ -235,7 +236,7 @@ int initServer(
         Ip = NULL;
     }
 
-    if ( family != AF_INET && family != AF_INET6 )
+    if ( Family != AF_INET && Family != AF_INET6 )
     {
         s = SCHAT_ERROR_WRONG_IPV;
         logger.logError(loggerId, s, "Wrong ip version!\n");
@@ -281,7 +282,7 @@ int initServer(
     //sCredsInitialized = true;
 
     logger.logInfo(loggerId, 0, "initConnection\n");
-    s = initConnection(&addr_info, family, Ip, Port, &ListenSocket, AI_PASSIVE);
+    s = initConnection(&addr_info, Family, Ip, Port, &ListenSocket, AI_PASSIVE);
     if ( s != 0 )
     {
         s = SCHAT_ERROR_INIT_CONNECTION;
@@ -376,12 +377,12 @@ int handleConnection(
 
     s = acceptTLSSocket(
             ListenSocket, 
-            &MainChannel.Socket, 
-            &MainChannel.Context, 
+            &Peer.Channel.Socket, 
+            &Peer.Channel.Context, 
             &hServerCreds, 
             handshakeBuffer, 
             IO_BUFFER_SIZE,
-            other_cert_hash,
+            Peer.CertHash,
             &raddr,
             &raddr_ln
         );
@@ -391,6 +392,8 @@ int handleConnection(
     //
     // fill target ip and port for possible file transfers
 
+    Peer.Family = raddr.ss_family;
+
     if ( raddr.ss_family == AF_INET )
     {
         if ( raddr_ln < sizeof(SOCKADDR) )
@@ -398,10 +401,10 @@ int handleConnection(
         addr4 = (PSOCKADDR)&raddr;
             
         port = ntohs( MAKE_UINT16(&addr4->sa_data[0]) );
-        StringCbPrintfA(target_port, sizeof(target_port), "%u", port);
+        StringCbPrintfA(Peer.Port, sizeof(Peer.Port), "%u", port);
             
-        char* ip_str = target_ip;
-        size_t rest_size = sizeof(target_ip);
+        char* ip_str = Peer.Ip;
+        size_t rest_size = sizeof(Peer.Ip);
         StringCbPrintfExA(ip_str, rest_size, &ip_str, &rest_size, 0, "%u", (uint8_t)addr4->sa_data[2]);
         for ( i=3; i<6; i++ )
             StringCbPrintfExA(ip_str, rest_size, &ip_str, &rest_size, 0, ".%u", (uint8_t)addr4->sa_data[i]);
@@ -414,10 +417,10 @@ int handleConnection(
         addr6 = (PSOCKADDR_IN6)&raddr;
 
         port = ntohs( addr6->sin6_port );
-        StringCbPrintfA(target_port, sizeof(target_port), "%u", port);
+        StringCbPrintfA(Peer.Port, sizeof(Peer.Port), "%u", port);
             
-        char* ip_str = target_ip;
-        size_t rest_size = sizeof(target_ip);
+        char* ip_str = Peer.Ip;
+        size_t rest_size = sizeof(Peer.Ip);
 
         StringCbPrintfExA(ip_str, rest_size, &ip_str, &rest_size, 0, "%x", ntohs(addr6->sin6_addr.u.Word[0]));
         for ( i=1; i<8; i++ )
@@ -429,11 +432,11 @@ int handleConnection(
 
 #ifdef GUI
     char hash[CERT_HASH_STRING_BUFFER_LN];
-    hashToString(other_cert_hash, CERT_HASH_BYTES_LN, hash, CERT_HASH_STRING_BUFFER_LN);
+    hashToString(Peer.CertHash, CERT_HASH_BYTES_LN, hash, CERT_HASH_STRING_BUFFER_LN);
     showCertSha(hash);
 #endif
 
-    s = TlsChannel_setup(&MainChannel, TRUE);
+    s = TlsChannel_setup(&Peer.Channel, TRUE);
     if ( s != 0 )
         goto clean;
 
@@ -464,7 +467,7 @@ int handleConnection(
 clean:
     client_cancelFileTransfer();
 
-    s = TlsChannel_disconnect(&MainChannel, &hServerCreds, ENGINE_TYPE_SERVER);
+    s = TlsChannel_disconnect(&Peer.Channel, &hServerCreds, ENGINE_TYPE_SERVER);
 
     if ( s != SEC_E_OK )
     {
@@ -474,7 +477,7 @@ clean:
     // closed by Disconect for sure
     //closeSocket(&ConnectSocket);
 
-    TlsChannel_free(&MainChannel);
+    TlsChannel_free(&Peer.Channel);
 
     if ( handshakeBuffer != NULL )
         HeapFree(GetProcessHeap(), 0, handshakeBuffer);
@@ -568,17 +571,17 @@ int receiveMessages(
         cCreds = &hServerCreds;
     }
 
-    receiving = true;
+    Peer.Receiving = true;
     s = receiveSChannelData(
-        MainChannel.Socket, 
+        Peer.Channel.Socket, 
         sCreds, 
         cCreds, 
-        &MainChannel.Context, 
-        &MainChannel.Sizes, 
-        MainChannel.ReceiveBuffer, 
-        MainChannel.ReceiveBufferSize,
+        &Peer.Channel.Context, 
+        &Peer, 
+        Peer.Channel.ReceiveBuffer, 
+        Peer.Channel.ReceiveBufferSize,
         engine_type,
-        &receiving
+        &Peer.Receiving
     );
 
     logger.logInfo(loggerId, 0, "Receiving stopped: 0x%x\n", s);
@@ -653,7 +656,7 @@ int client_sendMessage(
     //if ( !logInitialized )
     //    initLog(REL_NAME);
 
-    if ( MainChannel.Socket == INVALID_SOCKET )
+    if ( Peer.Channel.Socket == INVALID_SOCKET )
     {
         s = SCHAT_ERROR_INVALID_SOCKET;
         logger.logError(loggerId, s, "ConnectSocket invalid\n");
@@ -661,7 +664,7 @@ int client_sendMessage(
     }
     //uint32_t max_data_size = Sizes.cbMaximumMessage - sizeof(MESSAGE_HEADER);
     uint32_t cbMessage = sizeof(SCHAT_MESSAGE_HEADER) + MsgLen;
-    if ( cbMessage >= MainChannel.Sizes.cbMaximumMessage )
+    if ( cbMessage >= Peer.Channel.Sizes.cbMaximumMessage )
     {
         s = SCHAT_ERROR_MESSAGE_TOO_BIG;
         logger.logError(loggerId, s, "msg too big\n");
@@ -691,7 +694,7 @@ int client_sendMessage(
 #endif
 
     // send to recipient
-    s = TlsChannel_send(&MainChannel, message, cbMessage);
+    s = TlsChannel_send(&Peer.Channel, message, cbMessage);
     if ( s != 0 )
     {
         logger.logError(loggerId, s, "error sending data\n");
@@ -737,7 +740,7 @@ int client_sendFile(
     //
     // check status
 
-    if ( MainChannel.Socket == INVALID_SOCKET )
+    if ( Peer.Channel.Socket == INVALID_SOCKET )
     {
         s = SCHAT_ERROR_INVALID_SOCKET;
         logger.logError(loggerId, s, "ConnectSocket invalid\n");
@@ -746,7 +749,7 @@ int client_sendFile(
     
     //
     // fill header
-    if ( sizeof(SCHAT_FILE_INFO_HEADER) + PathLen >= MainChannel.Sizes.cbMaximumMessage )
+    if ( sizeof(SCHAT_FILE_INFO_HEADER) + PathLen >= Peer.Channel.Sizes.cbMaximumMessage )
     {
         s = SCHAT_ERROR_PATH_TOO_LONG;
         logger.logError(loggerId, s, "File path too long\n");
@@ -818,7 +821,7 @@ int client_sendFile(
     printBytes(message->sha256, SHA256_BYTES_LN, 0, "");
 #endif
 
-    s = TlsChannel_send(&MainChannel, message, cbMessage);
+    s = TlsChannel_send(&Peer.Channel, message, cbMessage);
     if ( s != 0 )
     {
         logger.logError(loggerId, s, "error sending data\n");
@@ -854,7 +857,8 @@ int client_sendFile(
         //strcpy_s(tp->path, len, path);
         strcpy_s(tp->ip, MAX_IP_STR_LN, Ip);
         strcpy_s(tp->port, MAX_PORT_STR_LN, Port);
-        tp->family = family;
+        tp->family = Peer.Family;
+        tp->Session = &Peer;
         memcpy(tp->path, full_path, full_path_ln);
         tp->path[full_path_ln] = 0;
         tp->path_ln = full_path_ln;
@@ -897,6 +901,7 @@ clean:
 ULONG WINAPI sendDataThread(LPVOID Param)
 {
     PFT_SEND_THREAD_DATA tp = (PFT_SEND_THREAD_DATA)(Param);
+    PPEER_SESSION session = tp->Session;
     int s = 0;
     size_t i;
     size_t offset;
@@ -955,8 +960,8 @@ ULONG WINAPI sendDataThread(LPVOID Param)
                 tp->ip, 
                 tp->port, 
                 tp->family, 
-                &FtSendChannel.Socket, 
-                &FtSendChannel.Context, 
+                &session->FtSendChannel.Socket, 
+                &session->FtSendChannel.Context, 
                 &hClientCreds,
                 other_ft_cert_hash
             );
@@ -972,8 +977,8 @@ ULONG WINAPI sendDataThread(LPVOID Param)
     {
         s = acceptTLSSocket(
                 ListenSocket, 
-                &FtSendChannel.Socket, 
-                &FtSendChannel.Context, 
+                &session->FtSendChannel.Socket, 
+                &session->FtSendChannel.Context, 
                 &hServerCreds, 
                 handshakeBuffer, 
                 IO_BUFFER_SIZE,
@@ -994,19 +999,19 @@ ULONG WINAPI sendDataThread(LPVOID Param)
     }
 
     // compare ft certificate hash to main connection certificate
-    if ( memcmp(other_cert_hash, other_ft_cert_hash, CERT_HASH_BYTES_LN) != 0 )
+    if ( memcmp(session->CertHash, other_ft_cert_hash, CERT_HASH_BYTES_LN) != 0 )
     {
         s = SCHAT_ERROR_FT_CERT_MISSMATCH;
         logger.logError(loggerId, s, "SCHAT_ERROR_FT_CERT_MISSMATCH\n");
         goto clean;
     }
     
-    s = TlsChannel_setup(&FtSendChannel, FALSE);
+    s = TlsChannel_setup(&session->FtSendChannel, FALSE);
     if ( s != 0 )
         goto clean;
 
     // message buffer for the data blocks, encrypted by TlsChannel_send
-    buffer_size = FtSendChannel.Sizes.cbMaximumMessage;
+    buffer_size = session->FtSendChannel.Sizes.cbMaximumMessage;
     buffer = (uint8_t*)HeapAlloc(GetProcessHeap(), 0, buffer_size);
     if ( buffer == NULL )
     {
@@ -1021,15 +1026,15 @@ ULONG WINAPI sendDataThread(LPVOID Param)
     //
     // wait for accepting answer
 
-    other_name[0] = 0;
+    session->Name[0] = 0;
     s = receiveSChannelData(
-            FtSendChannel.Socket,
+            session->FtSendChannel.Socket,
             sCreds,
             cCreds,
-            &FtSendChannel.Context,
-            &FtSendChannel.Sizes,
-            FtSendChannel.ReceiveBuffer, 
-            FtSendChannel.ReceiveBufferSize,
+            &session->FtSendChannel.Context,
+            session,
+            session->FtSendChannel.ReceiveBuffer, 
+            session->FtSendChannel.ReceiveBufferSize,
             engine_type,
             &running
         );
@@ -1062,10 +1067,10 @@ ULONG WINAPI sendDataThread(LPVOID Param)
     ft_send_obj.running = true;
     ft_send_mtx.unlock();
 
-    block_size = FtSendChannel.Sizes.cbMaximumMessage - sizeof(SCHAT_BASE_HEADER);
+    block_size = session->FtSendChannel.Sizes.cbMaximumMessage - sizeof(SCHAT_BASE_HEADER);
     nParts = tp->file_size / block_size;
     rest = tp->file_size % block_size;
-    cbMessage = FtSendChannel.Sizes.cbMaximumMessage;
+    cbMessage = session->FtSendChannel.Sizes.cbMaximumMessage;
     offset = 0;
 
     logger.logInfo(loggerId, 0, "nParts: 0x%zx\n", nParts);
@@ -1104,7 +1109,7 @@ ULONG WINAPI sendDataThread(LPVOID Param)
 
         showProgress(offset, tp->file_size);
 
-        s = TlsChannel_send(&FtSendChannel, message, (ULONG)message->bh.size);
+        s = TlsChannel_send(&session->FtSendChannel, message, (ULONG)message->bh.size);
         if ( s != 0 )
         {
             logger.logError(loggerId, s, "sending data\n");
@@ -1148,7 +1153,7 @@ ULONG WINAPI sendDataThread(LPVOID Param)
 
         showProgress(offset, tp->file_size);
 
-        s = TlsChannel_send(&FtSendChannel, message, (ULONG)message->bh.size);
+        s = TlsChannel_send(&session->FtSendChannel, message, (ULONG)message->bh.size);
         if ( s != 0 )
         {
             logger.logError(loggerId, s, "sending data\n");
@@ -1178,13 +1183,13 @@ sending_finished:
     ft_send_mtx.unlock();
 
     s = receiveSChannelData(
-            FtSendChannel.Socket,
+            session->FtSendChannel.Socket,
             sCreds,
             cCreds,
-            &FtSendChannel.Context,
-            &FtSendChannel.Sizes,
-            FtSendChannel.ReceiveBuffer,
-            FtSendChannel.ReceiveBufferSize,
+            &session->FtSendChannel.Context,
+            session,
+            session->FtSendChannel.ReceiveBuffer,
+            session->FtSendChannel.ReceiveBufferSize,
             engine_type,
             &ft_send_obj.running
         );
@@ -1210,7 +1215,7 @@ clean:
             tp->file_size,
             base_name,
             base_name_ln,
-            other_name,
+            session->Name,
             false
         );
         s = StringCchPrintfA((char*)buffer, buffer_size, "Filetransfer Error: 0x%x", s);
@@ -1232,7 +1237,7 @@ clean:
         HeapFree(GetProcessHeap(), 0, buffer);
     if ( handshakeBuffer != NULL )
         HeapFree(GetProcessHeap(), 0, handshakeBuffer);
-    cleanFtSendConnection(engine_type);
+    cleanFtSendConnection(session, engine_type);
     ft_send_obj.thread_id = 0;
     ft_send_obj.flags = 0;
     ft_send_obj.running = false;
@@ -1241,6 +1246,7 @@ clean:
 }
 
 int cleanFtSendConnection(
+    PPEER_SESSION Session,
     int Type
 )
 {
@@ -1248,13 +1254,13 @@ int cleanFtSendConnection(
     PCredHandle creds = ( Type == ENGINE_TYPE_CLIENT ) ? &hClientCreds : &hServerCreds;
 
     logger.logInfo(loggerId, 0, "cleanFtSendConnection()\n");
-    s = TlsChannel_disconnect(&FtSendChannel, creds, Type);
+    s = TlsChannel_disconnect(&Session->FtSendChannel, creds, Type);
     if ( s != 0 )
         logger.logError(loggerId, s, "disconnecting ft from server failed.\n");
     else
         logger.logInfo(loggerId, 0, "Disconnected ft connection successfully.\n");
     
-    TlsChannel_free(&FtSendChannel);
+    TlsChannel_free(&Session->FtSendChannel);
     initFTObject(&ft_send_obj);
 
     return s;
@@ -1287,7 +1293,7 @@ int cleanClient()
         //closeSocket(&ConnectSocket);
         closeSocket(&ListenSocket);
         // unlocked on purpose: unblocks a blocking send/recv of the ft send thread
-        closeSocket(&FtSendChannel.Socket);
+        closeSocket(&Peer.FtSendChannel.Socket);
 
         HANDLE st = ft_send_obj.thread;
         if ( st )
@@ -1298,10 +1304,11 @@ int cleanClient()
             ft_send_obj.thread_id = 0;
         }
 
-        receiving = false;
+        Peer.Receiving = false;
         listening = false;
 
-        s = TlsChannel_disconnect(&MainChannel, &hClientCreds, engine_type);
+        PCredHandle creds = (engine_type == ENGINE_TYPE_CLIENT) ? &hClientCreds : &hServerCreds;
+        s = TlsChannel_disconnect(&Peer.Channel, creds, engine_type);
         if ( s != 0 )
         {
             logger.logError(loggerId, s, "disconnecting from server failed\n");
@@ -1312,7 +1319,7 @@ int cleanClient()
     }
     wsaStarted = false;
     logger.logInfo(loggerId, 0, "cleanClient()\n");
-    TlsChannel_free(&MainChannel);
+    TlsChannel_free(&Peer.Channel);
     SChannel_clean(NULL, &hClientCreds, &hServerCreds, &hMyCertStore);
 
     engine_type = ENGINE_TYPE_NONE;

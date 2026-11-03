@@ -89,8 +89,10 @@ sendSChannelData(
  * Reveive loop
  * 
  * @param Socket
+ * @param phServerCreds
  * @param phClientCreds PCredHandle client creds if server wants renegotiantion ( client only )
- * @param
+ * @param phContext
+ * @param UserData PVOID passed through to handleMessage
  * @param
  * @param
  */
@@ -100,7 +102,7 @@ receiveSChannelData(
     _In_ PCredHandle phServerCreds,
     _In_ PCredHandle phClientCreds,
     _In_ PCtxtHandle phContext,
-    _In_ SecPkgContext_StreamSizes* pSizes,
+    _In_opt_ PVOID UserData,
     _Inout_ PBYTE pbIoBuffer,
     _In_ ULONG cbIoBuffer,
     _In_ ULONG type,

@@ -1133,7 +1133,7 @@ receiveSChannelData(
     _In_ PCredHandle ServerCreds,
     _In_ PCredHandle ClientCreds,
     _In_ PCtxtHandle Context,
-    _In_ SecPkgContext_StreamSizes* Sizes,
+    _In_opt_ PVOID UserData,
     _Inout_ PBYTE pbIoBuffer,
     _In_ ULONG cbIoBuffer,
     _In_ ULONG Type,
@@ -1153,8 +1153,6 @@ receiveSChannelData(
     DWORD cbData;
     INT i;
 
-    UNREFERENCED_PARAMETER(Sizes);
-    
 #ifdef DEBUG_PRINT
     logger.logInfo(loggerId, 0, "receiveSChannelData\n");
 #endif
@@ -1285,7 +1283,7 @@ receiveSChannelData(
             msgRet = handleMessage(
                         dataBuffer->pvBuffer, 
                         dataBuffer->cbBuffer,
-                        Sizes,
+                        UserData,
                         Type,
                         Running
                     );
