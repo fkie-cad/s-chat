@@ -98,7 +98,7 @@ static LRESULT sendFile(PCHAR msg, ULONG msg_len);
 static LRESULT CancelFileTransfer();
 static VOID onChangeIcon(CONNECTION_STATUS status);
 static VOID onToggleFileBtn(FILE_TRANSFER_STATUS state);
-
+static LRESULT onConnectionEnded(HWND hWnd, ULONG Generation);
 
 // Global Variables:
 HWND MainWindow;
@@ -132,10 +132,15 @@ static CHAR err_msg[ERROR_MESSAGE_SIZE];
 
 static CONNECTION_STATUS ConnectionStatus = CONNECTION_STATUS::STOPPED;
 static FILE_TRANSFER_STATUS FileTransferStatus = FILE_TRANSFER_STATUS::STOPPED;
-static std::mutex cstmtx;
+// incremented per connect/listen, a connection thread reports its end with it
+static ULONG ConnectionGeneration = 0;
 static ULONG ConnectionThreadId = 0;
 static HANDLE ConnectionThread = NULL;
 
+typedef struct _CONNECTION_THREAD_PARAMS {
+    CONNECTION_DATA Data;
+    ULONG Generation;
+} CONNECTION_THREAD_PARAMS, *PCONNECTION_THREAD_PARAMS;
 
 static char* pmsg = NULL;
 static int type = 0;
@@ -787,6 +792,10 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
             onToggleFileBtn((FILE_TRANSFER_STATUS)wParam);
             break;
 
+        case WM_APP_CONNECTION_ENDED:
+            onConnectionEnded(hWnd, (ULONG)wParam);
+            break;
+
         default:
             return DefWindowProcA(hWnd, message, wParam, lParam);
     }
@@ -1239,6 +1248,7 @@ void disableConnectedControls(HWND btn)
 LRESULT onConnect(HWND hWnd)
 {
     LRESULT result = 0;
+    PCONNECTION_THREAD_PARAMS threadParams = NULL;
     UNREFERENCED_PARAMETER(hWnd);
 
     if ( ConnectionStatus == CONNECTION_STATUS::STOPPING )
@@ -1263,17 +1273,27 @@ LRESULT onConnect(HWND hWnd)
 
         setupNetClient();
 
+        threadParams = (PCONNECTION_THREAD_PARAMS)malloc(sizeof(CONNECTION_THREAD_PARAMS));
+        if ( threadParams == NULL )
+        {
+            showInfoStatus("Creating receive thread failed!");
+            goto clean;
+        }
+        threadParams->Data = ConnectionData;
+        threadParams->Generation = ++ConnectionGeneration;
+
         ConnectionThread = CreateThread(
             NULL,                   // default security attributes
             0,                      // use default stack size  
             ReceiveThreadFn,       // thread function name
-            hWnd,        // argument to thread function 
+            threadParams, // argument to thread function, freed by the thread
             CREATE_SUSPENDED,           // use default creation flags 
             &ConnectionThreadId    // returns the thread identifier 
         );
         if ( ConnectionThread == NULL )
         {
             showInfoStatus("Creating receive thread failed!");
+            free(threadParams);
             cleanClient();
             goto clean;
         }
@@ -1282,9 +1302,7 @@ LRESULT onConnect(HWND hWnd)
         changeIcon(CONNECTION_STATUS::CONNECTED);
         SetWindowTextA(ConnectBtn, SC_BL_CONNECT_BTN_OFF);
 
-        cstmtx.lock();
         ConnectionStatus = CONNECTION_STATUS::CONNECTED;
-        cstmtx.unlock();
 
         ResumeThread(ConnectionThread);
         CloseHandle(ConnectionThread);
@@ -1339,19 +1357,20 @@ LRESULT onListen(HWND hWnd)
             showInfoStatus(err_msg);
             goto clean;
         }
+        ConnectionGeneration++;
 
         ConnectionThread = CreateThread(
             NULL,         // default security attributes
             0,            // use default stack size  
             ListenThread, // thread function name
-            hWnd,        // argument to thread function 
+            (LPVOID)(ULONG_PTR)ConnectionGeneration, // argument to thread function
             CREATE_SUSPENDED, // use default creation flags 
             &ConnectionThreadId // returns the thread identifier 
         );
         if ( ConnectionThread == NULL )
         {
             showInfoStatus("Creating listen thread failed!");
-            stopConnection(hWnd, SC_CS_DEAF, ListenBtn, SC_BL_LISTEN_BTN_ON, ConnectBtn);
+            cleanClient();
             goto clean;
         }
         
@@ -1361,9 +1380,7 @@ LRESULT onListen(HWND hWnd)
         showConnStatus(buffer);
         changeIcon(CONNECTION_STATUS::LISTENING);
         
-        cstmtx.lock();
         ConnectionStatus = CONNECTION_STATUS::LISTENING;
-        cstmtx.unlock();
 
         ResumeThread(ConnectionThread);
         CloseHandle(ConnectionThread);
@@ -1521,7 +1538,7 @@ LRESULT CancelFileTransfer()
 DWORD WINAPI ReceiveThreadFn(LPVOID lpParam)
 {
     int s = 0;
-    HWND hWnd = (HWND)(lpParam);
+    PCONNECTION_THREAD_PARAMS params = (PCONNECTION_THREAD_PARAMS)(lpParam);
     
     // actually not used
     char msg[0x1];
@@ -1530,7 +1547,7 @@ DWORD WINAPI ReceiveThreadFn(LPVOID lpParam)
     
     // connect
     showConnStatus(SC_CS_CONNECTING);
-    s = initClient(ConnectionData.ip, ConnectionData.port, ConnectionData.family, ConnectionData.CertThumb);
+    s = initClient(params->Data.ip, params->Data.port, params->Data.family, params->Data.CertThumb);
     if ( s != 0 )
     {
         sprintf_s(errMsg, ERROR_MESSAGE_SIZE, SC_ES_CONNECTING_FAILED_X, s);
@@ -1547,7 +1564,9 @@ DWORD WINAPI ReceiveThreadFn(LPVOID lpParam)
     );
 
 clean:
-    stopConnection(hWnd, SC_CS_DISCONNECTED, ConnectBtn, SC_BL_CONNECT_BTN_ON, ListenBtn);
+    // the GUI thread stops the connection
+    PostMessageA(MainWindow, WM_APP_CONNECTION_ENDED, params->Generation, 0);
+    free(params);
 
     return s;
 }
@@ -1555,7 +1574,7 @@ clean:
 DWORD WINAPI ListenThread(LPVOID lpParam)
 {
     int s = 0;
-    HWND hWnd = (HWND)(lpParam);
+    ULONG generation = (ULONG)(ULONG_PTR)(lpParam);
     
     char msg[0x1];
     uint32_t len = 0x1;
@@ -1565,7 +1584,8 @@ DWORD WINAPI ListenThread(LPVOID lpParam)
         len
     );
     
-    stopConnection(hWnd, SC_CS_DEAF, ListenBtn, SC_BL_LISTEN_BTN_ON, ConnectBtn);
+    // the GUI thread stops the connection
+    PostMessageA(MainWindow, WM_APP_CONNECTION_ENDED, generation, 0);
 
     return s;
 }
@@ -1574,15 +1594,10 @@ VOID stopConnection(HWND hWnd, const char* msg, HWND btn, const char* btnText, H
 {
     UNREFERENCED_PARAMETER(hWnd);
     
-    cstmtx.lock();
     if ( ConnectionStatus == CONNECTION_STATUS::STOPPED || 
          ConnectionStatus == CONNECTION_STATUS::STOPPING )
-    {
-        cstmtx.unlock();
         return;
-    }
     ConnectionStatus = CONNECTION_STATUS::STOPPING;
-    cstmtx.unlock();
 
     cleanClient();
     showConnStatus(msg);
@@ -1595,30 +1610,37 @@ VOID stopConnection(HWND hWnd, const char* msg, HWND btn, const char* btnText, H
 
     changeIcon(CONNECTION_STATUS::STOPPED);
     
-    cstmtx.lock();
     ConnectionStatus = CONNECTION_STATUS::STOPPED;
-    cstmtx.unlock();
 }
 
 VOID stopNetworking()
 {
-    cstmtx.lock();
     if ( ConnectionStatus == CONNECTION_STATUS::STOPPED || 
          ConnectionStatus == CONNECTION_STATUS::STOPPING )
-    {
-        cstmtx.unlock();
         return;
-    }
     ConnectionStatus = CONNECTION_STATUS::STOPPING;
-    cstmtx.unlock();
 
     cleanClient();
     
-    cstmtx.lock();
     ConnectionStatus = CONNECTION_STATUS::STOPPED;
-    cstmtx.unlock();
 }
 
+/**
+ * A connection thread finished (WM_APP_CONNECTION_ENDED).
+ */
+LRESULT onConnectionEnded(HWND hWnd, ULONG Generation)
+{
+    // late message of an earlier connection, which is already stopped
+    if ( Generation != ConnectionGeneration )
+        return 0;
+
+    if ( ConnectionStatus == CONNECTION_STATUS::CONNECTED )
+        stopConnection(hWnd, SC_CS_DISCONNECTED, ConnectBtn, SC_BL_CONNECT_BTN_ON, ListenBtn);
+    else if ( ConnectionStatus == CONNECTION_STATUS::LISTENING )
+        stopConnection(hWnd, SC_CS_DEAF, ListenBtn, SC_BL_LISTEN_BTN_ON, ConnectBtn);
+
+    return 0;
+}
 
 
 LRESULT onSelectFile(HWND hWnd, DWORD flags, HWND output, PCZZSTR prefix)

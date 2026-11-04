@@ -29,6 +29,7 @@
 // handled in gui.cpp
 #define WM_APP_ICON         (WM_APP + 7) // wParam: CONNECTION_STATUS
 #define WM_APP_FILE_BTN     (WM_APP + 8) // wParam: FILE_TRANSFER_STATUS
+#define WM_APP_CONNECTION_ENDED (WM_APP + 9) // wParam: connection generation
 
 void setConnStatusOutput(
     _In_ HWND Output_
