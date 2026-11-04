@@ -12,6 +12,23 @@
 #define MSG_TYPE_LOCAL (0x2)
 #define MSG_TYPE_REMOTE (0x3)
 
+/**
+ * The show* and togglePBar functions may be called from any thread.
+ * They post a copy of their data to the main window, the GUI thread
+ * applies it in onGuiBridgeMessage (changeIcon/toggleFileBtn in gui.cpp).
+ */
+#define WM_APP_CONN_STATUS  (WM_APP + 1) // lParam: PCHAR, malloc'ed
+#define WM_APP_INFO_STATUS  (WM_APP + 2) // wParam: fade, lParam: PCHAR, malloc'ed
+#define WM_APP_CHAT_MESSAGE (WM_APP + 3) // wParam: self, lParam: PGUI_CHAT_MESSAGE, malloc'ed
+#define WM_APP_INFO_MESSAGE (WM_APP + 4) // lParam: PCHAR, malloc'ed
+#define WM_APP_PROGRESS     (WM_APP + 5) // values kept in guiBridge.cpp, coalesced
+#define WM_APP_PBAR         (WM_APP + 6) // wParam: show
+#define WM_APP_GUI_FIRST    WM_APP_CONN_STATUS
+#define WM_APP_GUI_LAST     WM_APP_PBAR
+
+// handled in gui.cpp
+#define WM_APP_ICON         (WM_APP + 7) // wParam: CONNECTION_STATUS
+#define WM_APP_FILE_BTN     (WM_APP + 8) // wParam: FILE_TRANSFER_STATUS
 
 void setConnStatusOutput(
     _In_ HWND Output_
@@ -75,6 +92,15 @@ void showProgress(
 
 void togglePBar(
     _In_ BOOL state
+);
+
+/**
+ * GUI thread only: applies a WM_APP_GUI_FIRST..WM_APP_GUI_LAST message.
+ */
+LRESULT onGuiBridgeMessage(
+    _In_ UINT Message,
+    _In_ WPARAM wParam,
+    _In_ LPARAM lParam
 );
 
 #endif

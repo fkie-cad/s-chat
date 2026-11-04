@@ -96,7 +96,8 @@ static BOOL loadSound(LPSTR lpName, HGLOBAL* Res);
 static LRESULT sendMessage(PCHAR msg, ULONG msg_len);
 static LRESULT sendFile(PCHAR msg, ULONG msg_len);
 static LRESULT CancelFileTransfer();
-
+static VOID onChangeIcon(CONNECTION_STATUS status);
+static VOID onToggleFileBtn(FILE_TRANSFER_STATUS state);
 
 
 // Global Variables:
@@ -738,6 +739,10 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
     LRESULT result = 0;
     std::string r;
 
+    // posted by worker threads, see guiBridge.h
+    if ( message >= WM_APP_GUI_FIRST && message <= WM_APP_GUI_LAST )
+        return onGuiBridgeMessage(message, wParam, lParam);
+
     switch ( message )
     {
         case WM_COMMAND:
@@ -772,6 +777,14 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
 
         case WM_DESTROY:
             result = onDestroy(hWnd);
+            break;
+
+        case WM_APP_ICON:
+            onChangeIcon((CONNECTION_STATUS)wParam);
+            break;
+
+        case WM_APP_FILE_BTN:
+            onToggleFileBtn((FILE_TRANSFER_STATUS)wParam);
             break;
 
         default:
@@ -1173,6 +1186,11 @@ ADDRESS_FAMILY deriveFamily(PCHAR ip_, size_t n)
 
 VOID changeIcon(CONNECTION_STATUS status)
 {
+    PostMessageA(MainWindow, WM_APP_ICON, (WPARAM)status, 0);
+}
+
+VOID onChangeIcon(CONNECTION_STATUS status)
+{
     switch ( status )
     {
         case CONNECTION_STATUS::CONNECTED:
@@ -1465,6 +1483,11 @@ LRESULT sendFile(PCHAR msg, ULONG msg_len)
 
 VOID toggleFileBtn(FILE_TRANSFER_STATUS state)
 {
+    PostMessageA(MainWindow, WM_APP_FILE_BTN, (WPARAM)state, 0);
+}
+
+VOID onToggleFileBtn(FILE_TRANSFER_STATUS state)
+{
     if ( FileTransferStatus == state )
         return;
 
@@ -1503,14 +1526,15 @@ DWORD WINAPI ReceiveThreadFn(LPVOID lpParam)
     // actually not used
     char msg[0x1];
     uint32_t len = 0x1;
+    CHAR errMsg[ERROR_MESSAGE_SIZE];
     
     // connect
     showConnStatus(SC_CS_CONNECTING);
     s = initClient(ConnectionData.ip, ConnectionData.port, ConnectionData.family, ConnectionData.CertThumb);
     if ( s != 0 )
     {
-        sprintf_s(err_msg, ERROR_MESSAGE_SIZE, SC_ES_CONNECTING_FAILED_X, s);
-        showInfoStatus(err_msg);
+        sprintf_s(errMsg, ERROR_MESSAGE_SIZE, SC_ES_CONNECTING_FAILED_X, s);
+        showInfoStatus(errMsg);
         goto clean;
     }
     showConnStatus(SC_CS_CONNECTED);

@@ -1,11 +1,11 @@
- #include "guiBridge.h"
+#include "guiBridge.h"
 
 #include <string.h>
 #include <stdint.h>
 #include <Mmsystem.h>
 #include <Commctrl.h>
 
-#include <mutex>
+#include <atomic>
 
 #include "dbg.h"
 
@@ -20,16 +20,23 @@
 #define MSG_TYPE_SELF (1)
 #define MSG_TYPE_OTHER (2)
 
-extern int last_type;
+typedef struct _GUI_CHAT_MESSAGE {
+    CHAR Name[MAX_NAME_LN];
+    CHAR Text[1];
+} GUI_CHAT_MESSAGE, *PGUI_CHAT_MESSAGE;
 
+// GUI thread only
 static HWND InfoStatusOpt = NULL;
 static HWND ConnStatusOpt = NULL;
 static HWND MessageOutput = NULL;
 static HWND FilePBar = NULL;
-static std::mutex msg_mtx;
-static std::mutex conn_status_mtx;
-static std::mutex info_status_mtx;
-static std::mutex pg_mtx;
+static int LastMessageType = MSG_TYPE_NONE;
+
+// shared with worker threads
+static std::atomic<size_t> ProgressValue(0);
+static std::atomic<size_t> ProgressSize(0);
+static std::atomic<bool> ProgressPending(false);
+static std::atomic<bool> SoundPlaying(false);
 
 extern HWND MainWindow;
 extern HGLOBAL notify_snd;
@@ -37,9 +44,6 @@ extern HGLOBAL notify_snd;
 extern SIZE_T MessageOptMaxText;
 extern SIZE_T MessageOptFillThreash;
 extern SIZE_T MessageOptDeleteSize;
-
-static ULONG InfoStatusThreadId = 0;
-static HANDLE InfoStatusThread = NULL;
 
 
 //void initFormats()
@@ -73,6 +77,31 @@ static HANDLE InfoStatusThread = NULL;
 //    }
 //}
 
+static PCHAR copyText(
+    _In_ const char* Text
+)
+{
+    size_t size = strlen(Text) + 1;
+    PCHAR copy = (PCHAR)malloc(size);
+    if ( copy != NULL )
+        memcpy(copy, Text, size);
+    return copy;
+}
+
+/**
+ * Post Payload to the GUI thread, which frees it after use.
+ * Frees it here, if posting fails (window gone, queue full).
+ */
+static void postToGui(
+    _In_ UINT Message,
+    _In_ WPARAM wParam,
+    _In_opt_ PVOID Payload
+)
+{
+    if ( MainWindow == NULL || !PostMessageA(MainWindow, Message, wParam, (LPARAM)Payload) )
+        free(Payload);
+}
+
 void setConnStatusOutput(
     _In_ HWND Output_
 )
@@ -105,22 +134,13 @@ void showConnStatus(
     _In_ const char* msg
 )
 {
-    if ( ConnStatusOpt == NULL )
-        return;
-
-    conn_status_mtx.lock();
-    SetWindowTextA(ConnStatusOpt, msg);
-    conn_status_mtx.unlock();
+    postToGui(WM_APP_CONN_STATUS, 0, copyText(msg));
 }
-
-#define SHOW_STATUS_DURATION (5000)
 
 VOID CALLBACK InfoStatusTimerProc(HWND hwnd, UINT message, UINT idTimer, DWORD dwTime)
 { 
     (hwnd);(message);(idTimer);(dwTime);
-    info_status_mtx.lock();
     SetWindowTextA(InfoStatusOpt, "");
-    info_status_mtx.unlock();
 } 
 
 void showInfoStatus(
@@ -128,19 +148,8 @@ void showInfoStatus(
     _In_ bool fade
 )
 {
-    if ( InfoStatusOpt == NULL )
-        return;
-
-    KillTimer(MainWindow, IDT_INFO_TIMER); 
-    if ( fade )
-        SetTimer(MainWindow, IDT_INFO_TIMER, SHOW_STATUS_DURATION, (TIMERPROC) InfoStatusTimerProc);
-
-    info_status_mtx.lock();
-    SetWindowTextA(InfoStatusOpt, msg);
-    info_status_mtx.unlock();
+    postToGui(WM_APP_INFO_STATUS, fade, copyText(msg));
 }
-
-#undef SHOW_STATUS_DURATION
 
 
 /**
@@ -252,19 +261,15 @@ BOOL playSound(
     return s; 
 } 
 
-ULONG sound_thread_id;
-HANDLE sound_thread;
-
 ULONG WINAPI notify(
     _In_ LPVOID lpParam
 )
 {
     (lpParam);
 
-    if ( notify_snd == NULL )
-        return (ULONG)-1;
-    playSound(notify_snd);
-    sound_thread_id = 0;
+    if ( notify_snd != NULL )
+        playSound(notify_snd);
+    SoundPlaying = false;
     return 0;
 }
 
@@ -280,34 +285,77 @@ void showMessages(
     _In_ BOOL self
 )
 {
-    if ( MessageOutput == NULL )
+    size_t textSize = strlen(message->data) + 1;
+    PGUI_CHAT_MESSAGE chat = (PGUI_CHAT_MESSAGE)malloc(sizeof(GUI_CHAT_MESSAGE) + textSize);
+    if ( chat == NULL )
         return;
 
-    int type = (self) ? MSG_TYPE_SELF : MSG_TYPE_OTHER;
+    memcpy(chat->Name, message->name, MAX_NAME_LN);
+    chat->Name[MAX_NAME_LN-1] = 0;
+    memcpy(chat->Text, message->data, textSize);
 
-    //initFormats();
-    PARAFORMAT* fmt = NULL;
-    //std::string msg;
-    PCHAR msg = NULL;
-    SIZE_T msgSize = 0;
-    //if ( self )
-    //{
-    //    fmt = &LocalFmt;
-    //}
-    //else 
-    //{
-    //    fmt = &RemoteFmt;
-    //}
+    postToGui(WM_APP_CHAT_MESSAGE, self, chat);
+}
 
-    msgSize = strlen(message->name) + message->data_ln + 0x20;
-    msg = new CHAR[msgSize];
+void showMessages(
+    _In_ char* message, 
+    _In_ UINT type
+)
+{
+    (type);
+    postToGui(WM_APP_INFO_MESSAGE, 0, copyText(message));
+}
+
+void showCertSha(
+    _In_ const char* hash
+)
+{
+    char msg[CERT_HASH_STRING_BUFFER_LN + 7];
+    sprintf_s(msg, (CERT_HASH_STRING_BUFFER_LN + 7), "cert: %s", hash);
+    showMessages(msg, MSG_TYPE_INFO);
+}
+
+void showProgress(
+    _In_ size_t v, 
+    _In_ size_t s
+)
+{
+    ProgressValue = v;
+    ProgressSize = s;
+
+    // at most one progress message waits in the queue, it shows the latest values
+    if ( !ProgressPending.exchange(true) )
+    {
+        if ( MainWindow == NULL || !PostMessageA(MainWindow, WM_APP_PROGRESS, 0, 0) )
+            ProgressPending = false;
+    }
+}
+
+void togglePBar(
+    _In_ BOOL state
+)
+{
+    postToGui(WM_APP_PBAR, state, NULL);
+}
+
+
+
+//
+// GUI thread
+
+static void onChatMessage(
+    _In_ PGUI_CHAT_MESSAGE Chat,
+    _In_ BOOL Self
+)
+{
+    int type = (Self) ? MSG_TYPE_SELF : MSG_TYPE_OTHER;
+    SIZE_T msgSize = strlen(Chat->Name) + strlen(Chat->Text) + 0x20;
+    PCHAR msg = (PCHAR)malloc(msgSize);
     int w = 0;
-    if ( !msg )
+    if ( msg == NULL )
         return;
-    
-    msg_mtx.lock();
 
-    if ( last_type != type )
+    if ( LastMessageType != type )
     {
         SYSTEMTIME sts;
         GetLocalTime(&sts);
@@ -320,98 +368,104 @@ void showMessages(
         w = sprintf_s(
             msg, msgSize, 
             "\r\n== %s (%s:%s) ==\r\n", 
-            message->name, hours, minutes);
+            Chat->Name, hours, minutes);
     }
-    w = sprintf_s(&msg[w], msgSize-w, "%s", (char*)message->data);
+    sprintf_s(&msg[w], msgSize-w, "%s", Chat->Text);
 
-    last_type = type;
-    AppendWindowTextA(MessageOutput, msg, fmt);
+    LastMessageType = type;
+    AppendWindowTextA(MessageOutput, msg, NULL);
 
-    msg_mtx.unlock();
+    free(msg);
 
-    delete[] msg;
-
-    if ( !self )
+    if ( !Self && GetForegroundWindow() != MainWindow && !SoundPlaying.exchange(true) )
     {
-        HWND fgwnd = GetForegroundWindow();
-        if ( fgwnd != MainWindow && sound_thread_id == 0 )
-        {
-            sound_thread = CreateThread(
-                    NULL,      // default security attributes
-                    0,         // use default stack size  
-                    notify,    // thread function name
-                    NULL,     // argument to thread function 
-                    0,        // use default creation flags 
-                    &sound_thread_id    // returns the thread identifier 
-                );
-            if ( sound_thread )
-                CloseHandle(sound_thread);
-            sound_thread = NULL;
-        }
+        HANDLE soundThread = CreateThread(NULL, 0, notify, NULL, 0, NULL);
+        if ( soundThread != NULL )
+            CloseHandle(soundThread);
+        else
+            SoundPlaying = false;
     }
 }
 
-void showMessages(
-    _In_ char* message, 
-    _In_ UINT type
-)
+#define PG_STRING_SIZE (0x40)
+static void onProgress()
 {
-    //showStatus("showMessages");
-    if ( MessageOutput == NULL )
+    ProgressPending = false;
+
+    size_t v = ProgressValue;
+    size_t s = ProgressSize;
+    if ( s == 0 )
         return;
 
-    (type);
-    //initFormats();
-    PARAFORMAT* fmt = NULL;
-    //if ( type == MSG_TYPE_INFO   )
-    //    fmt = &InfoFmt;
-    //else if ( type == MSG_TYPE_LOCAL   )
-    //    fmt = &LocalFmt;
-    //else if ( type == MSG_TYPE_LOCAL   )
-    //    fmt = &RemoteFmt;
-
-    msg_mtx.lock();
-    AppendWindowTextA(MessageOutput, message, fmt);
-    msg_mtx.unlock();
-}
-
-void showCertSha(
-    _In_ const char* hash
-)
-{
-    char msg[CERT_HASH_STRING_BUFFER_LN + 7];
-    sprintf_s(msg, (CERT_HASH_STRING_BUFFER_LN + 7), "cert: %s", hash);
-    showMessages(msg, MSG_TYPE_INFO);
-}
-
-#define PG_STRING_SIZE (0x1f)
-void showProgress(
-    _In_ size_t v, 
-    _In_ size_t s
-)
-{
     uint8_t percent = (uint8_t) ( (float)v / s*100 );
     char pc[PG_STRING_SIZE];
     sprintf_s(pc, PG_STRING_SIZE, "0x%zx / 0x%zx (%u%%)", v, s, percent);
-    pc[PG_STRING_SIZE-1] = 0;
-    
-    showInfoStatus(pc, false);
-    
-    if ( FilePBar == NULL )
-        return;
 
-    //pg_mtx.lock();
-    SendMessage(FilePBar, PBM_SETPOS, percent, 0);
-    //pg_mtx.unlock();
+    if ( InfoStatusOpt != NULL )
+    {
+        KillTimer(MainWindow, IDT_INFO_TIMER);
+        SetWindowTextA(InfoStatusOpt, pc);
+    }
+
+    if ( FilePBar != NULL )
+        SendMessage(FilePBar, PBM_SETPOS, percent, 0);
 }
 #undef PG_STRING_SIZE
 
-void togglePBar(
-    _In_ BOOL state
+#define SHOW_STATUS_DURATION (5000)
+LRESULT onGuiBridgeMessage(
+    _In_ UINT Message,
+    _In_ WPARAM wParam,
+    _In_ LPARAM lParam
 )
 {
-    if ( state )
-        ShowWindow(FilePBar, SW_SHOW);
-    else
-        ShowWindow(FilePBar, SW_HIDE);
+    PVOID payload = (PVOID)lParam;
+
+    switch ( Message )
+    {
+        case WM_APP_CONN_STATUS:
+            if ( payload != NULL && ConnStatusOpt != NULL )
+                SetWindowTextA(ConnStatusOpt, (PCHAR)payload);
+            break;
+
+        case WM_APP_INFO_STATUS:
+            if ( payload != NULL && InfoStatusOpt != NULL )
+            {
+                KillTimer(MainWindow, IDT_INFO_TIMER); 
+                if ( wParam )
+                    SetTimer(MainWindow, IDT_INFO_TIMER, SHOW_STATUS_DURATION, (TIMERPROC) InfoStatusTimerProc);
+                SetWindowTextA(InfoStatusOpt, (PCHAR)payload);
+            }
+            break;
+
+        case WM_APP_CHAT_MESSAGE:
+            if ( payload != NULL && MessageOutput != NULL )
+                onChatMessage((PGUI_CHAT_MESSAGE)payload, (BOOL)wParam);
+            break;
+
+        case WM_APP_INFO_MESSAGE:
+            if ( payload != NULL && MessageOutput != NULL )
+            {
+                AppendWindowTextA(MessageOutput, (PCHAR)payload, NULL);
+                // an info line ends a run of messages, the next one gets a name header again
+                LastMessageType = MSG_TYPE_NONE;
+            }
+            break;
+
+        case WM_APP_PROGRESS:
+            onProgress();
+            break;
+
+        case WM_APP_PBAR:
+            if ( FilePBar != NULL )
+                ShowWindow(FilePBar, (wParam) ? SW_SHOW : SW_HIDE);
+            break;
+
+        default:
+            break;
+    }
+
+    free(payload);
+    return 0;
 }
+#undef SHOW_STATUS_DURATION

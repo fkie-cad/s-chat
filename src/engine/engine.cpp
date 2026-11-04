@@ -38,8 +38,6 @@ SOCKET ListenSocket = INVALID_SOCKET;
 static int engine_type = ENGINE_TYPE_NONE;
 APP_CONFIG EngineConfig = {0};
 
-int last_type = 0;
-
 PSecurityFunctionTable g_pSSPI;
 
 // certs will contain a handle to their cert store
@@ -477,8 +475,6 @@ clean:
 
     if ( handshakeBuffer != NULL )
         HeapFree(GetProcessHeap(), 0, handshakeBuffer);
-
-    last_type = 0;
 
 //#ifdef GUI
 //    showCertSha("");
@@ -1323,10 +1319,8 @@ int cleanClient()
     logger.logInfo(loggerId, 0, "cleanClient()\n");
     TlsChannel_free(&Peer.Channel);
     SChannel_clean(NULL, &hClientCreds, &hServerCreds, &hMyCertStore);
-
-    engine_type = ENGINE_TYPE_NONE;
     
-    last_type = 0;
+    engine_type = ENGINE_TYPE_NONE;
 
     return EXIT_SUCCESS;
 }
