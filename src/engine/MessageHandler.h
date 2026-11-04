@@ -5,6 +5,7 @@
 #include <stdint.h>
 
 #include "filetransfer.h"
+#include "PeerSession.h"
 
 #define JOIN_TIMEOUT (1000)
 
@@ -14,9 +15,6 @@ extern Logger logger;
 extern size_t loggerId;
 
 extern APP_CONFIG EngineConfig;
-
-extern FT_RECV_OBJECTS ft_recv_obj;
-extern FT_RECV_OBJECTS ft_send_obj;
 
 
 
@@ -28,11 +26,16 @@ int handleMessage(
     _Inout_ BOOL* running
 );
 
-void reapRecvThread();
+void reapRecvThread(
+    _In_ PPEER_SESSION Session
+);
 
-int cancelFileReceive();
+int cancelFileReceive(
+    _In_ PPEER_SESSION Session
+);
 
 int cleanFileReceive(
+    _In_ PPEER_SESSION Session,
     bool success
 );
 

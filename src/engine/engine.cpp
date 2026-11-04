@@ -40,10 +40,6 @@ APP_CONFIG EngineConfig = {0};
 
 int last_type = 0;
 
-FT_SEND_OBJECTS ft_send_obj;
-FT_RECV_OBJECTS ft_recv_obj;
-std::mutex ft_send_mtx; // initialization problem, when in FT_SOBJECTS
-
 PSecurityFunctionTable g_pSSPI;
 
 // certs will contain a handle to their cert store
@@ -90,6 +86,8 @@ static void initPeerSession(PPEER_SESSION Session)
     ZeroMemory(Session->CertHash, sizeof(Session->CertHash));
     ZeroMemory(Session->Name, sizeof(Session->Name));
     Session->Receiving = FALSE;
+    initFTObject(&Session->FtSend);
+    initFTObject(&Session->FtRecv);
 }
 
 void initObjects()
@@ -97,8 +95,6 @@ void initObjects()
     initPeerSession(&Peer);
     ZeroMemory(&hClientCreds, sizeof(hClientCreds));
     ZeroMemory(&hServerCreds, sizeof(hServerCreds));
-    initFTObject(&ft_send_obj);
-    initFTObject(&ft_recv_obj);
 }
 
 int initClient(
@@ -716,15 +712,15 @@ int client_sendFile(
     // Currently not supporting sending and receiving files at once.
     // Would be possible though with layout changes in gui.
 
-    ft_send_mtx.lock();
-    if ( ft_send_obj.flags&FT_FLAG_ACTIVE || ft_recv_obj.flags&FT_FLAG_ACTIVE )
+    Peer.FtMtx.lock();
+    if ( Peer.FtSend.flags&FT_FLAG_ACTIVE || Peer.FtRecv.flags&FT_FLAG_ACTIVE )
     {
-        ft_send_mtx.unlock();
+        Peer.FtMtx.unlock();
         return SCHAT_ERROR_MAX_FT;
     }
-    initFTObject(&ft_send_obj);
-    ft_send_obj.flags |= FT_FLAG_ACTIVE;
-    ft_send_mtx.unlock();
+    initFTObject(&Peer.FtSend);
+    Peer.FtSend.flags |= FT_FLAG_ACTIVE;
+    Peer.FtMtx.unlock();
     
     uint32_t cbMessage = 0;
     int s = 0;
@@ -805,7 +801,7 @@ int client_sendFile(
     cbMessage = sizeof(SCHAT_FILE_INFO_HEADER) + base_name_ln;
     message->bh.size = cbMessage;
     message->bh.type = MSG_TYPE_FILE_INFO;
-    if ( ft_send_obj.flags&FT_FLAG_CANCEL )
+    if ( Peer.FtSend.flags&FT_FLAG_CANCEL )
         message->bh.flags = MSG_FLAG_STOP;
     strcpy_s(message->name, MAX_NAME_LN, EngineConfig.Nick);
     message->name[MAX_NAME_LN-1] = 0;
@@ -843,7 +839,7 @@ int client_sendFile(
     //
     // create thread to connect/accept new socket and send the file 
 
-    if ( ft_send_obj.thread_id == 0 )
+    if ( Peer.FtSend.thread_id == 0 )
     {
         size_t tp_s = sizeof(FT_SEND_THREAD_DATA)+full_path_ln;
         PFT_SEND_THREAD_DATA tp = (PFT_SEND_THREAD_DATA)malloc(tp_s);
@@ -863,15 +859,15 @@ int client_sendFile(
         tp->path[full_path_ln] = 0;
         tp->path_ln = full_path_ln;
 
-        ft_send_obj.thread = CreateThread(
+        Peer.FtSend.thread = CreateThread(
                                 NULL,      // default security attributes
                                 0,         // use default stack size  
                                 sendDataThread,    // thread function name
                                 tp,     // argument to thread function 
                                 CREATE_SUSPENDED,        // use default creation flags 
-                                &ft_send_obj.thread_id    // returns the thread identifier 
+                                &Peer.FtSend.thread_id    // returns the thread identifier 
                             );
-        if ( ft_send_obj.thread == NULL )
+        if ( Peer.FtSend.thread == NULL )
         {
             free(tp);
             tp = NULL;
@@ -881,16 +877,18 @@ int client_sendFile(
             goto clean;
         }
 
-        ft_send_obj.flags |= FT_FLAG_RUNNING;
-        ResumeThread(ft_send_obj.thread);
-        //CloseHandle(ft_send_obj.thread);
-        //ft_send_obj.thread = NULL;
+        Peer.FtSend.flags |= FT_FLAG_RUNNING;
+        ResumeThread(Peer.FtSend.thread);
+        //CloseHandle(Peer.FtSend.thread);
+        //Peer.FtSend.thread = NULL;
     }
 
 clean:
     if ( s != 0 )
     {
-        ft_send_obj.flags = 0;
+        Peer.FtMtx.lock();
+        Peer.FtSend.flags = 0;
+        Peer.FtMtx.unlock();
     };
 
     return s;
@@ -1047,7 +1045,7 @@ ULONG WINAPI sendDataThread(LPVOID Param)
 
 
     //
-    // Then the data is sent over the new (accepted or connected) ft_send_obj.Socket
+    // Then the data is sent over the new (accepted or connected) FtSendChannel.Socket
     // If sending is canceled, a 0 data package is sent and the canceled answer is awaited
     //
     togglePBar(true);
@@ -1063,9 +1061,9 @@ ULONG WINAPI sendDataThread(LPVOID Param)
         goto clean;
     }
     
-    ft_send_mtx.lock();
-    ft_send_obj.running = true;
-    ft_send_mtx.unlock();
+    session->FtMtx.lock();
+    session->FtSend.running = true;
+    session->FtMtx.unlock();
 
     block_size = session->FtSendChannel.Sizes.cbMaximumMessage - sizeof(SCHAT_BASE_HEADER);
     nParts = tp->file_size / block_size;
@@ -1082,8 +1080,8 @@ ULONG WINAPI sendDataThread(LPVOID Param)
         message = (PSCHAT_FILE_DATA_HEADER)buffer;
         ZeroMemory(message, sizeof(SCHAT_FILE_DATA_HEADER));
         message->bh.type = MSG_TYPE_FILE_DATA;
-        if ( ft_send_obj.flags&FT_FLAG_CANCEL
-            || !ft_send_obj.running )
+        if ( session->FtSend.flags&FT_FLAG_CANCEL
+            || !session->FtSend.running )
         {
             message->bh.flags = MSG_FLAG_STOP;
             block_size = 0;
@@ -1126,7 +1124,7 @@ ULONG WINAPI sendDataThread(LPVOID Param)
         message = (PSCHAT_FILE_DATA_HEADER)buffer;
         ZeroMemory(message, sizeof(SCHAT_FILE_DATA_HEADER));
         message->bh.type = MSG_TYPE_FILE_DATA;
-        if ( ft_send_obj.flags&FT_FLAG_CANCEL )
+        if ( session->FtSend.flags&FT_FLAG_CANCEL )
         {
             message->bh.flags = MSG_FLAG_STOP;
             rest = 0;
@@ -1178,9 +1176,9 @@ sending_finished:
     // If not waited, cancel finishes quicker but other side receives corrupted data.
     logger.logInfo(loggerId, 0, "FT Data sent, waiting for reply\n");
     // reset to running, if canceled
-    ft_send_mtx.lock();
-    ft_send_obj.running = true;
-    ft_send_mtx.unlock();
+    session->FtMtx.lock();
+    session->FtSend.running = true;
+    session->FtMtx.unlock();
 
     s = receiveSChannelData(
             session->FtSendChannel.Socket,
@@ -1191,7 +1189,7 @@ sending_finished:
             session->FtSendChannel.ReceiveBuffer,
             session->FtSendChannel.ReceiveBufferSize,
             engine_type,
-            &ft_send_obj.running
+            &session->FtSend.running
         );
     if ( s != 0 )
     {
@@ -1238,9 +1236,11 @@ clean:
     if ( handshakeBuffer != NULL )
         HeapFree(GetProcessHeap(), 0, handshakeBuffer);
     cleanFtSendConnection(session, engine_type);
-    ft_send_obj.thread_id = 0;
-    ft_send_obj.flags = 0;
-    ft_send_obj.running = false;
+    session->FtMtx.lock();
+    session->FtSend.thread_id = 0;
+    session->FtSend.flags = 0;
+    session->FtSend.running = false;
+    session->FtMtx.unlock();
 
     return 0;
 }
@@ -1261,7 +1261,9 @@ int cleanFtSendConnection(
         logger.logInfo(loggerId, 0, "Disconnected ft connection successfully.\n");
     
     TlsChannel_free(&Session->FtSendChannel);
-    initFTObject(&ft_send_obj);
+    Session->FtMtx.lock();
+    initFTObject(&Session->FtSend);
+    Session->FtMtx.unlock();
 
     return s;
 }
@@ -1271,11 +1273,11 @@ int client_cancelFileTransfer()
     // unblock accept / connect
     // ???
     
-    ft_send_mtx.lock();
-    ft_send_obj.flags |= FT_FLAG_CANCEL;
-    ft_send_mtx.unlock();
+    Peer.FtMtx.lock();
+    Peer.FtSend.flags |= FT_FLAG_CANCEL;
+    Peer.FtMtx.unlock();
 
-    cancelFileReceive();
+    cancelFileReceive(&Peer);
     
     return 0;
 };
@@ -1287,7 +1289,7 @@ int cleanClient()
     if ( wsaStarted )
     {
         client_cancelFileTransfer();
-        reapRecvThread();
+        reapRecvThread(&Peer);
             
         // ConnectSocket is closed in Disconnect for sure
         //closeSocket(&ConnectSocket);
@@ -1295,13 +1297,13 @@ int cleanClient()
         // unlocked on purpose: unblocks a blocking send/recv of the ft send thread
         closeSocket(&Peer.FtSendChannel.Socket);
 
-        HANDLE st = ft_send_obj.thread;
+        HANDLE st = Peer.FtSend.thread;
         if ( st )
         {
             WaitForSingleObject(st, JOIN_TIMEOUT);
             CloseHandle(st);
-            ft_send_obj.thread = NULL;
-            ft_send_obj.thread_id = 0;
+            Peer.FtSend.thread = NULL;
+            Peer.FtSend.thread_id = 0;
         }
 
         Peer.Receiving = false;

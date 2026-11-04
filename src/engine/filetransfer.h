@@ -11,7 +11,8 @@
 
 #include "../schannel/connection.h"
 #include "../schannel/TlsChannel.h"
-#include "PeerSession.h"
+// defined in PeerSession.h, which includes this header
+typedef struct _PEER_SESSION PEER_SESSION, *PPEER_SESSION;
 
 #define FT_INFO_LABEL_SENDING "sending"
 #define FT_INFO_LABEL_RECEIVED "received"

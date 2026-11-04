@@ -3,6 +3,7 @@
 
 #include "../values.h"
 #include "../schannel/TlsChannel.h"
+#include "filetransfer.h"
 
 
 
@@ -11,6 +12,7 @@
  * Ip, Port, Family and CertHash are written while connecting, before the
  * receive loop and any ft thread start, and are read-only afterwards.
  * Name is written by the thread running the (single) file transfer.
+ * Ft* is the file transfer state, guarded by FtMtx.
  * Never ZeroMemory this struct (TLS_CHANNEL), use initPeerSession.
  */
 typedef struct _PEER_SESSION {
@@ -24,6 +26,12 @@ typedef struct _PEER_SESSION {
     CHAR Name[MAX_NAME_LN] = {0};
 
     BOOL Receiving = FALSE;
+    
+    std::mutex FtMtx;
+    FT_SEND_OBJECTS FtSend = {0};
+    FT_RECV_OBJECTS FtRecv = {0};
+    PFILE_TRANSFER_DATA FtRecvFile = NULL;
+    PFT_RECEIVE_THREAD_DATA FtRecvThreadData = NULL;
 } PEER_SESSION, *PPEER_SESSION;
 
 #endif

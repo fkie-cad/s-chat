@@ -350,7 +350,7 @@ clean:
     // If error, clean up here,
     // because the receive loop may never has been entered and the normal MessageHandler cleanup will not be reached.
     if ( s != 0 )
-        cleanFileReceive(false);
+        cleanFileReceive(session, false);
 
     if ( handshakeBuffer != NULL )
         HeapFree(GetProcessHeap(), 0, handshakeBuffer);

@@ -43,12 +43,6 @@ static int handleFileDataMessage(
 
 
 
-static PFILE_TRANSFER_DATA ftd = NULL;
-static PFT_RECEIVE_THREAD_DATA rtd = NULL;
-static std::mutex mtx;
-
-
-
 int handleMessage(
     _In_ PVOID data, 
     _In_ ULONG dataSize,
@@ -132,7 +126,7 @@ clean:
     {
         if ( s != SCHAT_ERROR_MAX_FT )
         {
-            cleanFileReceive(ft_finished);
+            cleanFileReceive(session, ft_finished);
         }
     }
 
@@ -232,6 +226,13 @@ int handleFileInfoMessage(
     size_t path_ln;
     char* path = NULL;
     PCHAR sBaseName = NULL;
+
+    // file transfer state of this session, under the names the code used before
+    std::mutex& mtx = Session->FtMtx;
+    FT_SEND_OBJECTS& ft_send_obj = Session->FtSend;
+    FT_RECV_OBJECTS& ft_recv_obj = Session->FtRecv;
+    PFILE_TRANSFER_DATA& ftd = Session->FtRecvFile;
+    PFT_RECEIVE_THREAD_DATA& rtd = Session->FtRecvThreadData;
 
     mtx.lock();
     if ( ft_send_obj.flags&FT_FLAG_ACTIVE || ft_recv_obj.flags&FT_FLAG_ACTIVE )
@@ -366,7 +367,7 @@ int handleFileInfoMessage(
         goto clean;
     }
     
-    reapRecvThread();
+    reapRecvThread(Session);
 
     // start receiving loop thread with the connected socket
     ft_recv_obj.running = true;
@@ -426,6 +427,10 @@ int handleFileDataMessage(
     FILE* f = NULL;
     size_t size = 0;
     size_t written = 0;
+
+    std::mutex& mtx = Session->FtMtx;
+    PFILE_TRANSFER_DATA& ftd = Session->FtRecvFile;
+    PFT_RECEIVE_THREAD_DATA& rtd = Session->FtRecvThreadData;
 
 #ifdef DEBUG_PRINT_MESSAGE
     logger.logInfo(loggerId, 0, "MSG_TYPE_FILE_DATA:\n");
@@ -502,8 +507,11 @@ clean:
     return s;
 }
 
-void reapRecvThread()
+void reapRecvThread(PPEER_SESSION Session)
 {
+    std::mutex& mtx = Session->FtMtx;
+    FT_RECV_OBJECTS& ft_recv_obj = Session->FtRecv;
+    
     mtx.lock();
     HANDLE t = ft_recv_obj.thread;
     ft_recv_obj.thread = NULL;
@@ -523,8 +531,13 @@ void reapRecvThread()
 // Sending a cancelled msg would be nice, but the normal message socket would have to be used.
 // This runs on a different thread and may be in use causing trouble.
 // Creating another ft meta communication socket would be an option
-int cancelFileReceive()
+int cancelFileReceive(PPEER_SESSION Session)
 {
+    std::mutex& mtx = Session->FtMtx;
+    FT_RECV_OBJECTS& ft_recv_obj = Session->FtRecv;
+    PFILE_TRANSFER_DATA& ftd = Session->FtRecvFile;
+    PFT_RECEIVE_THREAD_DATA& rtd = Session->FtRecvThreadData;
+
     if ( !rtd || !ftd )
         return 0;
 
@@ -543,7 +556,7 @@ int cancelFileReceive()
     if ( t )
         WaitForSingleObject(t, JOIN_TIMEOUT); // wait, don't free
     
-    reapRecvThread();
+    reapRecvThread(Session);
 
     mtx.lock();
     bool alive = (ftd != NULL);
@@ -563,13 +576,18 @@ int cancelFileReceive()
         true
     );
 
-    cleanFileReceive(false);
+    cleanFileReceive(Session, false);
 
     return 0;
 }
 
-int cleanFileReceive(bool Success)
+int cleanFileReceive(PPEER_SESSION Session, bool Success)
 {
+    std::mutex& mtx = Session->FtMtx;
+    FT_RECV_OBJECTS& ft_recv_obj = Session->FtRecv;
+    PFILE_TRANSFER_DATA& ftd = Session->FtRecvFile;
+    PFT_RECEIVE_THREAD_DATA& rtd = Session->FtRecvThreadData;
+
     PFT_RECEIVE_THREAD_DATA r = NULL;
     PFILE_TRANSFER_DATA     f = NULL;
 
@@ -611,57 +629,3 @@ int cleanFileReceive(bool Success)
     toggleFileBtn(FILE_TRANSFER_STATUS::STOPPED);
     return 0;
 }
-//int cleanFileReceive(
-//    bool success
-//)
-//{
-//    mtx.lock();
-//
-//    // stop receiving loop in thread, if still running
-//    ft_recv_obj.running = false;
-//
-//    if ( rtd )
-//    {
-//        disconnectFTRecvSocket(
-//            &rtd->Socket, 
-//            &rtd->Context, 
-//            &hServerCreds, 
-//            rtd->type
-//        );
-//
-//        if ( rtd->pbIoBuffer )
-//            HeapFree(GetProcessHeap(), 0, rtd->pbIoBuffer);
-//
-//        free(rtd);
-//        rtd = NULL;
-//    }
-//
-//    if ( ftd != NULL )
-//    {
-//        if ( ftd->file != NULL )
-//        {
-//            fclose(ftd->file);
-//            if ( !success )
-//            {
-//                remove(ftd->path);
-//            }
-//        }
-//        free(ftd);
-//        ftd = NULL;
-//    }
-//
-//    // thread closes after handleMessage finishes and breaks out of receiveSChannelData
-//    togglePBar(FALSE);
-//    toggleFileBtn(FILE_TRANSFER_STATUS::STOPPED);
-//    
-//    if ( ft_recv_obj.thread != NULL )
-//        CloseHandle(ft_recv_obj.thread);
-//    ft_recv_obj.thread = NULL;
-//    ft_recv_obj.thread_id = 0;
-//    
-//    ft_recv_obj.flags = 0;
-//
-//    mtx.unlock();
-//
-//    return 0;
-//}
