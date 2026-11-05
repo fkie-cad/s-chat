@@ -79,7 +79,6 @@ static LRESULT onSelectFile(HWND hWnd, DWORD flags, HWND output, PCZZSTR prefix)
 static LRESULT onConnect(HWND hWnd);
 static LRESULT onListen(HWND hWnd);
 static LRESULT onSend(HWND hWnd);
-static VOID stopNetworking();
 static DWORD WINAPI ReceiveThreadFn(LPVOID lpParam);
 static DWORD WINAPI ListenThread(LPVOID lpParam);
 
@@ -91,7 +90,8 @@ static VOID updateConfigFile(PCONNECTION_DATA ConnData, PPREFERENCES_DATA PrefsD
 
 static VOID sayHello();
 static VOID setupNetClient();
-static VOID stopConnection(HWND hWnd, const char* msg, HWND btn, const char* btnText, HWND otherBtn);
+static VOID stopConnection();
+static VOID closeWindow(HWND hWnd);
 static BOOL loadSound(LPSTR lpName, HGLOBAL* Res);
 static LRESULT sendMessage(PCHAR msg, ULONG msg_len);
 static LRESULT sendFile(PCHAR msg, ULONG msg_len);
@@ -136,6 +136,9 @@ static FILE_TRANSFER_STATUS FileTransferStatus = FILE_TRANSFER_STATUS::STOPPED;
 static ULONG ConnectionGeneration = 0;
 static ULONG ConnectionThreadId = 0;
 static HANDLE ConnectionThread = NULL;
+static BOOL ConnectionIsServer = FALSE;
+// destroy the window, when the connection has stopped
+static BOOL CloseAfterStop = FALSE;
 
 typedef struct _CONNECTION_THREAD_PARAMS {
     CONNECTION_DATA Data;
@@ -774,11 +777,9 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
             return 0;
 
         case WM_CLOSE:
-            result = ConfirmClose(hWnd);
-            if ( result == IDOK )
-                return DefWindowProcA(hWnd, message, wParam, lParam);
-            else
-                break;
+            if ( ConfirmClose(hWnd) == IDOK )
+                closeWindow(hWnd);
+            break;
 
         case WM_DESTROY:
             result = onDestroy(hWnd);
@@ -858,7 +859,7 @@ LRESULT onCommand(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
         case IDM_EXIT:
             result = ConfirmClose(hWnd);
             if ( result == IDOK )
-                DestroyWindow(hWnd);
+                closeWindow(hWnd);
             break;
 
         case WND_MESSAGE_OPT_IDX:
@@ -964,9 +965,15 @@ LRESULT onDestroy(HWND hWnd)
     LRESULT result = 0;
     UNREFERENCED_PARAMETER(hWnd);
 
+    // normally the connection has stopped before (closeWindow),
+    // this is only reached, if the window is destroyed some other way
     if ( ConnectionThread != NULL )
+    {
+        client_requestStop();
+        WaitForSingleObject(ConnectionThread, INFINITE);
         CloseHandle(ConnectionThread);
-    stopNetworking();
+        ConnectionThread = NULL;
+    }
 
     DestroyIcon(gui_icon_off);
     DestroyIcon(gui_icon_on);
@@ -1251,8 +1258,12 @@ LRESULT onConnect(HWND hWnd)
     PCONNECTION_THREAD_PARAMS threadParams = NULL;
     UNREFERENCED_PARAMETER(hWnd);
 
+    // a second click while stopping repeats the request
     if ( ConnectionStatus == CONNECTION_STATUS::STOPPING )
+    {
+        stopConnection();
         return 0;
+    }
 
     if ( ConnectionStatus == CONNECTION_STATUS::LISTENING )
     {
@@ -1272,6 +1283,8 @@ LRESULT onConnect(HWND hWnd)
         ConnectionThreadId = 0;
 
         setupNetClient();
+        client_prepareConnection();
+        ConnectionIsServer = FALSE;
 
         threadParams = (PCONNECTION_THREAD_PARAMS)malloc(sizeof(CONNECTION_THREAD_PARAMS));
         if ( threadParams == NULL )
@@ -1305,12 +1318,10 @@ LRESULT onConnect(HWND hWnd)
         ConnectionStatus = CONNECTION_STATUS::CONNECTED;
 
         ResumeThread(ConnectionThread);
-        CloseHandle(ConnectionThread);
-        ConnectionThread = NULL;
     }
     else if ( ConnectionStatus == CONNECTION_STATUS::CONNECTED )
     {
-        stopConnection(hWnd, SC_CS_DISCONNECTED, ConnectBtn, SC_BL_CONNECT_BTN_ON, ListenBtn);
+        stopConnection();
     }
 
 clean:
@@ -1324,9 +1335,13 @@ LRESULT onListen(HWND hWnd)
     LRESULT result = 0;
     UNREFERENCED_PARAMETER(hWnd);
     CHAR buffer[0x50];
-
+    
+    // a second click while stopping repeats the request
     if ( ConnectionStatus == CONNECTION_STATUS::STOPPING )
+    {
+        stopConnection();
         return 0;
+    }
 
     if ( ConnectionStatus == CONNECTION_STATUS::CONNECTED )
     {
@@ -1349,6 +1364,8 @@ LRESULT onListen(HWND hWnd)
         ConnectionThreadId = 0;
 
         setupNetClient();
+        client_prepareConnection();
+        ConnectionIsServer = TRUE;
 
         result = initServer(ConnectionData.ip, ConnectionData.port, ConnectionData.family, ConnectionData.CertThumb);
         if ( result != 0 )
@@ -1383,12 +1400,10 @@ LRESULT onListen(HWND hWnd)
         ConnectionStatus = CONNECTION_STATUS::LISTENING;
 
         ResumeThread(ConnectionThread);
-        CloseHandle(ConnectionThread);
-        ConnectionThread = NULL;
     }
     else if ( ConnectionStatus == CONNECTION_STATUS::LISTENING )
     {
-        stopConnection(hWnd, SC_CS_DEAF, ListenBtn, SC_BL_LISTEN_BTN_ON, ConnectBtn);
+        stopConnection();
     }
 
 clean:
@@ -1564,7 +1579,8 @@ DWORD WINAPI ReceiveThreadFn(LPVOID lpParam)
     );
 
 clean:
-    // the GUI thread stops the connection
+    // tear down on the thread that set up the connection, the GUI thread finishes the rest
+    cleanClient();
     PostMessageA(MainWindow, WM_APP_CONNECTION_ENDED, params->Generation, 0);
     free(params);
 
@@ -1584,45 +1600,40 @@ DWORD WINAPI ListenThread(LPVOID lpParam)
         len
     );
     
-    // the GUI thread stops the connection
+    // tear down on the thread that set up the connection, the GUI thread finishes the rest
+    cleanClient();
     PostMessageA(MainWindow, WM_APP_CONNECTION_ENDED, generation, 0);
 
     return s;
 }
 
-VOID stopConnection(HWND hWnd, const char* msg, HWND btn, const char* btnText, HWND otherBtn)
+/**
+ * Ask the connection thread to stop, it reports its end with WM_APP_CONNECTION_ENDED.
+ * May be repeated while stopping.
+ */
+VOID stopConnection()
 {
-    UNREFERENCED_PARAMETER(hWnd);
-    
-    if ( ConnectionStatus == CONNECTION_STATUS::STOPPED || 
-         ConnectionStatus == CONNECTION_STATUS::STOPPING )
+    if ( ConnectionStatus == CONNECTION_STATUS::STOPPED )
         return;
+
     ConnectionStatus = CONNECTION_STATUS::STOPPING;
-
-    cleanClient();
-    showConnStatus(msg);
-    SetWindowTextA(btn, btnText);
-
-    enableConnectedControls(otherBtn);
-
-    ConnectionThread = NULL;
-    ConnectionThreadId = 0;
-
-    changeIcon(CONNECTION_STATUS::STOPPED);
-    
-    ConnectionStatus = CONNECTION_STATUS::STOPPED;
+    showConnStatus(SC_CS_STOPPING);
+    client_requestStop();
 }
 
-VOID stopNetworking()
+/**
+ * Close the window, after a running connection has stopped.
+ */
+VOID closeWindow(HWND hWnd)
 {
-    if ( ConnectionStatus == CONNECTION_STATUS::STOPPED || 
-         ConnectionStatus == CONNECTION_STATUS::STOPPING )
+    if ( ConnectionStatus == CONNECTION_STATUS::STOPPED )
+    {
+        DestroyWindow(hWnd);
         return;
-    ConnectionStatus = CONNECTION_STATUS::STOPPING;
+    }
 
-    cleanClient();
-    
-    ConnectionStatus = CONNECTION_STATUS::STOPPED;
+    CloseAfterStop = TRUE;
+    stopConnection();
 }
 
 /**
@@ -1634,14 +1645,36 @@ LRESULT onConnectionEnded(HWND hWnd, ULONG Generation)
     if ( Generation != ConnectionGeneration )
         return 0;
 
-    if ( ConnectionStatus == CONNECTION_STATUS::CONNECTED )
-        stopConnection(hWnd, SC_CS_DISCONNECTED, ConnectBtn, SC_BL_CONNECT_BTN_ON, ListenBtn);
-    else if ( ConnectionStatus == CONNECTION_STATUS::LISTENING )
-        stopConnection(hWnd, SC_CS_DEAF, ListenBtn, SC_BL_LISTEN_BTN_ON, ConnectBtn);
+    // the thread has torn down the connection and is returning
+    if ( ConnectionThread != NULL )
+    {
+        WaitForSingleObject(ConnectionThread, INFINITE);
+        CloseHandle(ConnectionThread);
+        ConnectionThread = NULL;
+        ConnectionThreadId = 0;
+    }
+
+    if ( ConnectionIsServer )
+    {
+        showConnStatus(SC_CS_DEAF);
+        SetWindowTextA(ListenBtn, SC_BL_LISTEN_BTN_ON);
+        enableConnectedControls(ConnectBtn);
+    }
+    else
+    {
+        showConnStatus(SC_CS_DISCONNECTED);
+        SetWindowTextA(ConnectBtn, SC_BL_CONNECT_BTN_ON);
+        enableConnectedControls(ListenBtn);
+    }
+    changeIcon(CONNECTION_STATUS::STOPPED);
+
+    ConnectionStatus = CONNECTION_STATUS::STOPPED;
+
+    if ( CloseAfterStop )
+        DestroyWindow(hWnd);
 
     return 0;
 }
-
 
 LRESULT onSelectFile(HWND hWnd, DWORD flags, HWND output, PCZZSTR prefix)
 {

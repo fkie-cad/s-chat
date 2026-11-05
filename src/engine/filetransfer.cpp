@@ -347,10 +347,9 @@ ULONG WINAPI recvFTDataThread(
         goto clean;
 
 clean:
-    // If error, clean up here,
-    // because the receive loop may never has been entered and the normal MessageHandler cleanup will not be reached.
-    if ( s != 0 )
-        cleanFileReceive(session, false);
+    // Always clean up here: the receive loop may never have been entered, or it may have
+    // been stopped by a cancel. Does nothing, if the MessageHandler cleaned up already.
+    cleanFileReceive(session, false);
 
     if ( handshakeBuffer != NULL )
         HeapFree(GetProcessHeap(), 0, handshakeBuffer);

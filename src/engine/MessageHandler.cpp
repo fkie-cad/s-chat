@@ -520,7 +520,7 @@ void reapRecvThread(PPEER_SESSION Session)
 
     if ( t )
     {
-        WaitForSingleObject(t, JOIN_TIMEOUT);
+        WaitForSingleObject(t, INFINITE);
         CloseHandle(t);
     }
 }
@@ -531,51 +531,44 @@ void reapRecvThread(PPEER_SESSION Session)
 // Sending a cancelled msg would be nice, but the normal message socket would have to be used.
 // This runs on a different thread and may be in use causing trouble.
 // Creating another ft meta communication socket would be an option
-int cancelFileReceive(PPEER_SESSION Session)
+void requestFileReceiveCancel(PPEER_SESSION Session)
 {
     std::mutex& mtx = Session->FtMtx;
     FT_RECV_OBJECTS& ft_recv_obj = Session->FtRecv;
     PFILE_TRANSFER_DATA& ftd = Session->FtRecvFile;
     PFT_RECEIVE_THREAD_DATA& rtd = Session->FtRecvThreadData;
 
-    if ( !rtd || !ftd )
-        return 0;
+    // under the lock, cleanFileReceive can't delete rtd->Channel meanwhile
+    std::lock_guard<std::mutex> lock(mtx);
 
-    mtx.lock();
+    if ( ftd != NULL && ft_recv_obj.running )
+    {
+        const char* base_name = NULL;
+        size_t base_name_ln = getBaseName(ftd->path, ftd->path_ln, &base_name);
+        showSentFileInfo(
+            FT_INFO_LABEL_CANCELED,
+            NULL,
+            ftd->size,
+            base_name,
+            base_name_ln,
+            EngineConfig.Nick,
+            true
+        );
+    }
     ft_recv_obj.running = false;
-    HANDLE t = ft_recv_obj.thread; // copy under lock
-    SOCKET s = (rtd && rtd->Channel) ? rtd->Channel->Socket : INVALID_SOCKET;
-    mtx.unlock();
 
-    if ( t != NULL )
-        CancelSynchronousIo(t);
+    if ( ft_recv_obj.thread != NULL )
+        CancelSynchronousIo(ft_recv_obj.thread);
 
-    if ( s != INVALID_SOCKET )
-        shutdown(s, SD_BOTH); // unblock a blocked recv
+    // unblock a blocking handshake, recv or send
+    if ( rtd != NULL && rtd->Channel != NULL )
+        TlsChannel_abort(rtd->Channel, FALSE);
+}
 
-    if ( t )
-        WaitForSingleObject(t, JOIN_TIMEOUT); // wait, don't free
-    
+int cancelFileReceive(PPEER_SESSION Session)
+{
+    requestFileReceiveCancel(Session);
     reapRecvThread(Session);
-
-    mtx.lock();
-    bool alive = (ftd != NULL);
-    mtx.unlock();
-    if ( !alive )
-        return 0; // thread already cleaned up
-    
-    const char* base_name = NULL;
-    size_t base_name_ln = getBaseName(ftd->path, ftd->path_ln, &base_name);
-    showSentFileInfo(
-        FT_INFO_LABEL_CANCELED,
-        NULL,
-        ftd->size,
-        base_name,
-        base_name_ln,
-        EngineConfig.Nick,
-        true
-    );
-
     cleanFileReceive(Session, false);
 
     return 0;
@@ -627,5 +620,6 @@ int cleanFileReceive(PPEER_SESSION Session, bool Success)
 
     togglePBar(FALSE);
     toggleFileBtn(FILE_TRANSFER_STATUS::STOPPED);
+    
     return 0;
 }

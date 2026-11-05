@@ -32,7 +32,24 @@ int client_handleConnections(
     uint32_t msg_len
 );
 
+/**
+ * Teardown of the connection: joins the ft threads, disconnects, frees.
+ * Called by the connection thread when its loop ended,
+ * or on the GUI thread if no connection thread was started.
+ */
 int cleanClient();
+
+/**
+ * Arm the stop flags of a new connection.
+ * GUI thread, before initServer and before the connection thread starts.
+ */
+void client_prepareConnection();
+
+/**
+ * Ask the running connection to stop, from any thread.
+ * Never blocks and frees nothing, the connection thread tears down itself.
+ */
+void client_requestStop();
 
 int client_sendMessage(
     char* msg, 
@@ -47,6 +64,10 @@ int client_sendFile(
     ADDRESS_FAMILY family
 );
 
+/**
+ * Cancel the file transfers. 
+ * Never blocks, the ft threads clean up when they end.
+ */
 int client_cancelFileTransfer();
 
 int receiveMessages(

@@ -56,6 +56,17 @@ LONG TlsChannel_disconnect(
 );
 
 /**
+ * Unblock a blocking handshake, recv or send on the channel: shutdown, no close,
+ * the socket stays owned by the thread using the channel.
+ * HandshakeOnly: do nothing once the channel is set up, it's stopped by its
+ * receive loop flag then, so Disconnect can still send close_notify.
+ */
+void TlsChannel_abort(
+    _Inout_ PTLS_CHANNEL Channel,
+    _In_ BOOL HandshakeOnly
+);
+
+/**
  * Free buffers and delete the security context.
  */
 void TlsChannel_free(

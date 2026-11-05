@@ -52,6 +52,10 @@ static BOOL wsaStarted = false;
 //static BOOL logInitialized = false;
 static BOOL listening = false;
 
+// stop request of the current connection, see client_requestStop
+static std::mutex StopMtx;
+static BOOL StopRequested = FALSE;
+
 #include "../guiBridge.h"
 
 
@@ -336,7 +340,6 @@ clean:
 int client_handleConnections(char* Msg, uint32_t MsgLen)
 {
     int s = 0;
-    listening = true;
     while ( listening )
     {
         s = handleConnection(Msg, MsgLen);
@@ -563,7 +566,10 @@ int receiveMessages(
         cCreds = &hServerCreds;
     }
 
-    Peer.Receiving = true;
+    // a stop requested meanwhile must not be overwritten
+    StopMtx.lock();
+    Peer.Receiving = !StopRequested;
+    StopMtx.unlock();
     s = receiveSChannelData(
         Peer.Channel.Socket, 
         sCreds, 
@@ -705,6 +711,8 @@ int client_sendFile(
     ADDRESS_FAMILY Family
 )
 {
+    HANDLE previousThread = NULL;
+
     // Currently not supporting sending and receiving files at once.
     // Would be possible though with layout changes in gui.
 
@@ -714,10 +722,18 @@ int client_sendFile(
         Peer.FtMtx.unlock();
         return SCHAT_ERROR_MAX_FT;
     }
+    // the previous send thread has cleared FT_FLAG_ACTIVE and is about to return
+    previousThread = Peer.FtSend.thread;
     initFTObject(&Peer.FtSend);
     Peer.FtSend.flags |= FT_FLAG_ACTIVE;
     Peer.FtMtx.unlock();
     
+    if ( previousThread != NULL )
+    {
+        WaitForSingleObject(previousThread, INFINITE);
+        CloseHandle(previousThread);
+    }
+
     uint32_t cbMessage = 0;
     int s = 0;
     PSCHAT_FILE_INFO_HEADER message = NULL;
@@ -1233,7 +1249,8 @@ clean:
         HeapFree(GetProcessHeap(), 0, handshakeBuffer);
     cleanFtSendConnection(session, engine_type);
     session->FtMtx.lock();
-    session->FtSend.thread_id = 0;
+    // clears FT_FLAG_ACTIVE => next transfer allowed, 
+    // the thread handle is joined by the next one or the teardown
     session->FtSend.flags = 0;
     session->FtSend.running = false;
     session->FtMtx.unlock();
@@ -1257,9 +1274,6 @@ int cleanFtSendConnection(
         logger.logInfo(loggerId, 0, "Disconnected ft connection successfully.\n");
     
     TlsChannel_free(&Session->FtSendChannel);
-    Session->FtMtx.lock();
-    initFTObject(&Session->FtSend);
-    Session->FtMtx.unlock();
 
     return s;
 }
@@ -1273,37 +1287,77 @@ int client_cancelFileTransfer()
     Peer.FtSend.flags |= FT_FLAG_CANCEL;
     Peer.FtMtx.unlock();
 
-    cancelFileReceive(&Peer);
+    requestFileReceiveCancel(&Peer);
     
     return 0;
 };
+
+/**
+ * Close the listen socket exactly once, unblocks a waiting accept.
+ */
+static void closeListenSocket()
+{
+    SOCKET s = (SOCKET)InterlockedExchangePointer((PVOID volatile*)&ListenSocket, (PVOID)INVALID_SOCKET);
+    if ( s != INVALID_SOCKET )
+        closesocket(s);
+}
+
+void client_prepareConnection()
+{
+    StopMtx.lock();
+    StopRequested = FALSE;
+    listening = TRUE;
+    StopMtx.unlock();
+}
+
+void client_requestStop()
+{
+    StopMtx.lock();
+    StopRequested = TRUE;
+    Peer.Receiving = FALSE;
+    listening = FALSE;
+    StopMtx.unlock();
+
+    // unblock what doesn't poll a stop flag
+    closeListenSocket();
+    TlsChannel_abort(&Peer.Channel, TRUE);
+    TlsChannel_abort(&Peer.FtSendChannel, FALSE);
+    client_cancelFileTransfer();
+}
+
+/**
+ * Teardown: cancel and join the ft send thread.
+ */
+static void stopFtSendThread(PPEER_SESSION Session)
+{
+    HANDLE t = NULL;
+
+    Session->FtMtx.lock();
+    Session->FtSend.flags |= FT_FLAG_CANCEL;
+    Session->FtSend.running = FALSE;
+    t = Session->FtSend.thread;
+    Session->FtSend.thread = NULL;
+    Session->FtSend.thread_id = 0;
+    Session->FtMtx.unlock();
+
+    if ( t != NULL )
+    {
+        WaitForSingleObject(t, INFINITE);
+        CloseHandle(t);
+    }
+}
 
 int cleanClient()
 {
     int s = 0;
     
+    // nothing may block anymore, before the ft threads are joined
+    client_requestStop();
+
     if ( wsaStarted )
     {
-        client_cancelFileTransfer();
-        reapRecvThread(&Peer);
-            
-        // ConnectSocket is closed in Disconnect for sure
-        //closeSocket(&ConnectSocket);
-        closeSocket(&ListenSocket);
-        // unlocked on purpose: unblocks a blocking send/recv of the ft send thread
-        closeSocket(&Peer.FtSendChannel.Socket);
-
-        HANDLE st = Peer.FtSend.thread;
-        if ( st )
-        {
-            WaitForSingleObject(st, JOIN_TIMEOUT);
-            CloseHandle(st);
-            Peer.FtSend.thread = NULL;
-            Peer.FtSend.thread_id = 0;
-        }
-
-        Peer.Receiving = false;
-        listening = false;
+        cancelFileReceive(&Peer);
+        stopFtSendThread(&Peer);
 
         PCredHandle creds = (engine_type == ENGINE_TYPE_CLIENT) ? &hClientCreds : &hServerCreds;
         s = TlsChannel_disconnect(&Peer.Channel, creds, engine_type);

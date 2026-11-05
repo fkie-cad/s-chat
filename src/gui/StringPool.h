@@ -11,6 +11,7 @@
 #define SC_CS_CONNECTING "Connecting"
 #define SC_CS_CONNECTED "Connected"
 #define SC_CS_DISCONNECTED "Disconnected"
+#define SC_CS_STOPPING "Stopping..."
 #define SC_CS_DEAF "Deaf"
 
 #define SC_IS_SENDING "Sending..."

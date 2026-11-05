@@ -90,6 +90,17 @@ LONG TlsChannel_disconnect(PTLS_CHANNEL Channel, PCredHandle Creds, ULONG Type)
     return Disconnect(&Channel->Socket, Creds, &Channel->Context, Type);
 }
 
+void TlsChannel_abort(PTLS_CHANNEL Channel, BOOL HandshakeOnly)
+{
+    std::lock_guard<std::mutex> lock(Channel->SendMtx);
+
+    if ( HandshakeOnly && Channel->SendBuffer != NULL )
+        return;
+
+    if ( Channel->Socket != INVALID_SOCKET )
+        shutdown(Channel->Socket, SD_BOTH);
+}
+
 void TlsChannel_free(PTLS_CHANNEL Channel)
 {
     std::lock_guard<std::mutex> lock(Channel->SendMtx);

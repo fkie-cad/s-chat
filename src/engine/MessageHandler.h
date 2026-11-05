@@ -30,6 +30,16 @@ void reapRecvThread(
     _In_ PPEER_SESSION Session
 );
 
+/**
+ * Stop the ft receive thread. Never blocks, the thread cleans up when it ends.
+ */
+void requestFileReceiveCancel(
+    _In_ PPEER_SESSION Session
+);
+
+/**
+ * Teardown: stop, join and clean the ft receive thread.
+ */
 int cancelFileReceive(
     _In_ PPEER_SESSION Session
 );
