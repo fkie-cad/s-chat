@@ -1500,6 +1500,10 @@ LRESULT sendFile(PCHAR msg, ULONG msg_len)
         sprintf_s(err_msg, ERROR_MESSAGE_SIZE, SC_ES_CONNECTED);
         showInfoStatus(err_msg);
     }
+    else if ( (ULONG)r == SCHAT_ERROR_MAX_FT )
+    {
+        showInfoStatus(SC_ES_FT_RUNNING);
+    }
     else if ( (ULONG)r != 0 )
     {
         sprintf_s(err_msg, ERROR_MESSAGE_SIZE, SC_ES_SENDING_FILE_FAILED_X, (ULONG)r);

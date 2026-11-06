@@ -44,9 +44,13 @@ int cancelFileReceive(
     _In_ PPEER_SESSION Session
 );
 
+/**
+ * OwnerThreadId: 0 cleans any transfer, otherwise only the one of that ft receive thread.
+ */
 int cleanFileReceive(
     _In_ PPEER_SESSION Session,
-    bool success
+    bool success,
+    _In_ DWORD OwnerThreadId
 );
 
 #endif

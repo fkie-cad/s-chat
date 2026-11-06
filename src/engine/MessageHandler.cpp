@@ -13,6 +13,7 @@
 #include "../dbg.h"
 #include "../schannel/TlsSock.h"
 #include "../files/Files.h"
+#include "../gui/StringPool.h"
 
 
 
@@ -126,7 +127,7 @@ clean:
     {
         if ( s != SCHAT_ERROR_MAX_FT )
         {
-            cleanFileReceive(session, ft_finished);
+            cleanFileReceive(session, ft_finished, 0);
         }
     }
 
@@ -233,6 +234,7 @@ int handleFileInfoMessage(
     FT_RECV_OBJECTS& ft_recv_obj = Session->FtRecv;
     PFILE_TRANSFER_DATA& ftd = Session->FtRecvFile;
     PFT_RECEIVE_THREAD_DATA& rtd = Session->FtRecvThreadData;
+    HANDLE previousThread = NULL;
 
     mtx.lock();
     if ( ft_send_obj.flags&FT_FLAG_ACTIVE || ft_recv_obj.flags&FT_FLAG_ACTIVE )
@@ -240,9 +242,17 @@ int handleFileInfoMessage(
         mtx.unlock();
         return SCHAT_ERROR_MAX_FT;
     }
+    // the previous receive thread has cleared FT_FLAG_ACTIVE and is about to return
+    previousThread = ft_recv_obj.thread;
     initFTObject(&ft_recv_obj);
     ft_recv_obj.flags |= FT_FLAG_ACTIVE;
     mtx.unlock();
+
+    if ( previousThread != NULL )
+    {
+        WaitForSingleObject(previousThread, INFINITE);
+        CloseHandle(previousThread);
+    }
 
 #ifdef DEBUG_PRINT_MESSAGE
     logger.logInfo(loggerId, 0, "MSG_TYPE_FILE_INFO:\n");
@@ -367,8 +377,6 @@ int handleFileInfoMessage(
         goto clean;
     }
     
-    reapRecvThread(Session);
-
     // start receiving loop thread with the connected socket
     ft_recv_obj.running = true;
     if ( ft_recv_obj.thread_id == 0 )
@@ -569,12 +577,12 @@ int cancelFileReceive(PPEER_SESSION Session)
 {
     requestFileReceiveCancel(Session);
     reapRecvThread(Session);
-    cleanFileReceive(Session, false);
+    cleanFileReceive(Session, false, 0);
 
     return 0;
 }
 
-int cleanFileReceive(PPEER_SESSION Session, bool Success)
+int cleanFileReceive(PPEER_SESSION Session, bool Success, DWORD OwnerThreadId)
 {
     std::mutex& mtx = Session->FtMtx;
     FT_RECV_OBJECTS& ft_recv_obj = Session->FtRecv;
@@ -585,6 +593,12 @@ int cleanFileReceive(PPEER_SESSION Session, bool Success)
     PFILE_TRANSFER_DATA     f = NULL;
 
     mtx.lock();
+    // a newer transfer took over meanwhile, it isn't ours to clean
+    if ( OwnerThreadId != 0 && ft_recv_obj.thread_id != OwnerThreadId )
+    {
+        mtx.unlock();
+        return 0;
+    }
     ft_recv_obj.running = false;
     // claim ownership atomically
     r = rtd;
@@ -617,7 +631,9 @@ int cleanFileReceive(PPEER_SESSION Session, bool Success)
         }
         free(f);
     }
-
+    
+    if ( r != NULL || f != NULL )
+        showInfoStatus(Success ? SC_IS_FT_FINISHED : SC_IS_FT_CANCELED);
     togglePBar(FALSE);
     toggleFileBtn(FILE_TRANSFER_STATUS::STOPPED);
     

@@ -1231,6 +1231,14 @@ clean:
         s = StringCchPrintfA((char*)buffer, buffer_size, "Filetransfer Error: 0x%x", s);
         showInfoStatus((char*)buffer);
     }
+    else if ( s == SCHAT_ERROR_FT_NOT_ACCEPTED )
+    {
+        showInfoStatus(SC_IS_FT_REJECTED);
+    }
+    else if ( cancel_loop || (s != 0 && s != SEC_I_CONTEXT_EXPIRED) )
+    {
+        showInfoStatus(SC_IS_FT_CANCELED);
+    }
     else
     {
         showInfoStatus(SC_IS_FT_FINISHED);

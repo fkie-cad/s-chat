@@ -16,6 +16,7 @@
 
 #define SC_IS_SENDING "Sending..."
 #define SC_IS_FT_FINISHED "Filetransfer finished"
+#define SC_IS_FT_CANCELED "Filetransfer canceled"
 #define SC_IS_FT_ACCEPTED "Filetransfer accepted"
 #define SC_IS_FT_REJECTED "Filetransfer rejected"
 
@@ -23,6 +24,7 @@
 #define SC_ES_LISTENING_FAILED_X "Listening failed: 0x%X"
 #define SC_ES_CONNECTING_FAILED_X "Connecting failed: 0x%X"
 #define SC_ES_SENDING_FILE_FAILED_X "Send file error : 0x%X"
+#define SC_ES_FT_RUNNING "A file transfer is already running!"
 #define SC_ES_PATH_TOO_SHORT "Path too short!"
 
 

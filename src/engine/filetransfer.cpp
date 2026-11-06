@@ -317,7 +317,6 @@ ULONG WINAPI recvFTDataThread(
     
     if ( answer != IDYES || s != 0 )
     {
-        showInfoStatus(SC_IS_FT_REJECTED);
         s = SCHAT_ERROR_FT_NOT_ACCEPTED;
         goto clean;
     }
@@ -349,7 +348,11 @@ ULONG WINAPI recvFTDataThread(
 clean:
     // Always clean up here: the receive loop may never have been entered, or it may have
     // been stopped by a cancel. Does nothing, if the MessageHandler cleaned up already.
-    cleanFileReceive(session, false);
+    cleanFileReceive(session, false, GetCurrentThreadId());
+
+    // after the cleanup's status, so it stays visible
+    if ( s == SCHAT_ERROR_FT_NOT_ACCEPTED )
+        showInfoStatus(SC_IS_FT_REJECTED);
 
     if ( handshakeBuffer != NULL )
         HeapFree(GetProcessHeap(), 0, handshakeBuffer);
@@ -379,7 +382,5 @@ int disconnectFTRecvSocket(
         logger.logError(loggerId, s, "Disconnecting from server\n");
     }
     
-    showInfoStatus(SC_IS_FT_FINISHED);
-
     return s;
 }
