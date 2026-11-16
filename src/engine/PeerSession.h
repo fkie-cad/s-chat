@@ -32,6 +32,8 @@ typedef struct _PEER_SESSION {
     FT_RECV_OBJECTS FtRecv = {0};
     PFILE_TRANSFER_DATA FtRecvFile = NULL;
     PFT_RECEIVE_THREAD_DATA FtRecvThreadData = NULL;
+    // pending accept dialog of the ft receive thread, see requestFileReceiveCancel
+    PFT_ACCEPT_REQUEST FtRecvAcceptRequest = NULL;
 } PEER_SESSION, *PPEER_SESSION;
 
 #endif

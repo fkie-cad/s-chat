@@ -12,12 +12,6 @@
 #include "MessageHandler.h"
 #include "../gui/StringPool.h"
 
-#ifdef GUI
-extern HINSTANCE MainInstance;
-extern HWND MainWindow;
-INT_PTR CALLBACK FTAcceptDialog(HWND, UINT, WPARAM, LPARAM);
-#endif
-
 
 
 void initFTObject(
@@ -214,10 +208,7 @@ ULONG WINAPI recvFTDataThread(
     uint8_t other_ft_cert_hash[SHA256_BYTES_LN];
     
     const char* base_name = NULL;
-    size_t base_name_ln = 0;
-    const char* fmt_str = "Accept file transfer?\r\nFile: %s";
-    size_t msg_ln = 0;
-    char* msg = NULL;
+    PFT_ACCEPT_REQUEST acceptRequest = NULL;
     
     SOCKADDR_STORAGE raddr;
     socklen_t raddr_ln;
@@ -290,22 +281,37 @@ ULONG WINAPI recvFTDataThread(
         goto clean;
 
     //
-    // msg box : accept file ?
+    // ask the user on the GUI thread : accept file ?
 
-    base_name_ln = getBaseName(rtd->ftd->path, rtd->ftd->path_ln, &base_name);
-    fmt_str = "File: %s";
-    msg_ln = strlen(fmt_str) + base_name_ln;
-    msg = new char[msg_ln];
-    sprintf_s(msg, msg_ln, fmt_str, base_name);
-    MessageBeep(MB_ICONEXCLAMATION);
+    getBaseName(rtd->ftd->path, rtd->ftd->path_ln, &base_name);
+    acceptRequest = postFileAcceptRequest(base_name);
+    if ( acceptRequest != NULL )
+    {
+        // a cancel answers the request too, see requestFileReceiveCancel
+        session->FtMtx.lock();
+        session->FtRecvAcceptRequest = acceptRequest;
+        // canceled before the request was registered
+        if ( !session->FtRecv.running )
+        {
+            answerFileAcceptRequest(acceptRequest, FT_ACCEPT_STOPPED);
+            closeFileAcceptDialog();
+        }
+        session->FtMtx.unlock();
 
-    answer = (INT) DialogBoxParamA(
-                MainInstance, 
-                MAKEINTRESOURCEA(IDD_ACCEPT_FT_DLG), 
-                MainWindow, 
-                FTAcceptDialog, 
-                (LPARAM)msg
-            );
+        WaitForSingleObject(acceptRequest->AnswerEvent, INFINITE);
+        answer = acceptRequest->Answer;
+
+        session->FtMtx.lock();
+        session->FtRecvAcceptRequest = NULL;
+        session->FtMtx.unlock();
+        releaseFileAcceptRequest(acceptRequest);
+    }
+
+    if ( answer == FT_ACCEPT_STOPPED )
+    {
+        s = SCHAT_ERROR_FT_CANCELED;
+        goto clean;
+    }
 
     s = sendAcceptedFileInfo(
         answer == IDYES,

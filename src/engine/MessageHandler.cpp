@@ -568,6 +568,13 @@ void requestFileReceiveCancel(PPEER_SESSION Session)
     if ( ft_recv_obj.thread != NULL )
         CancelSynchronousIo(ft_recv_obj.thread);
 
+    // answer and close a pending accept dialog, the ft thread waits for the answer
+    if ( Session->FtRecvAcceptRequest != NULL )
+    {
+        answerFileAcceptRequest(Session->FtRecvAcceptRequest, FT_ACCEPT_STOPPED);
+        closeFileAcceptDialog();
+    }
+    
     // unblock a blocking handshake, recv or send
     if ( rtd != NULL && rtd->Channel != NULL )
         TlsChannel_abort(rtd->Channel, FALSE);

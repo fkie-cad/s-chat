@@ -64,7 +64,7 @@ static LRESULT CALLBACK WndProc(HWND, UINT, WPARAM, LPARAM);
 static INT_PTR CALLBACK AboutDialogCB(HWND, UINT, WPARAM, LPARAM);
 static INT_PTR CALLBACK PrefsDialogCB(HWND, UINT, WPARAM, LPARAM);
 static INT_PTR CALLBACK ConnectionDataDialogCB(HWND hDlg, UINT message, WPARAM wParam, LPARAM lParam);
-INT_PTR CALLBACK FTAcceptDialog(HWND, UINT, WPARAM, LPARAM);
+static INT_PTR CALLBACK FTAcceptDialog(HWND, UINT, WPARAM, LPARAM);
 static INT ConfirmClose(HWND hWnd);
 static INT_PTR CALLBACK onCloseCB(HWND hDlg, UINT message, WPARAM wParam, LPARAM lParam);
 
@@ -99,6 +99,7 @@ static LRESULT CancelFileTransfer();
 static VOID onChangeIcon(CONNECTION_STATUS status);
 static VOID onToggleFileBtn(FILE_TRANSFER_STATUS state);
 static LRESULT onConnectionEnded(HWND hWnd, ULONG Generation);
+static VOID onFileAcceptRequest(PFT_ACCEPT_REQUEST Request);
 
 // Global Variables:
 HWND MainWindow;
@@ -139,6 +140,8 @@ static HANDLE ConnectionThread = NULL;
 static BOOL ConnectionIsServer = FALSE;
 // destroy the window, when the connection has stopped
 static BOOL CloseAfterStop = FALSE;
+// the open file accept dialog, see onFileAcceptRequest
+static HWND AcceptDialogWnd = NULL;
 
 typedef struct _CONNECTION_THREAD_PARAMS {
     CONNECTION_DATA Data;
@@ -797,6 +800,15 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
             onConnectionEnded(hWnd, (ULONG)wParam);
             break;
 
+        case WM_APP_FT_ACCEPT:
+            onFileAcceptRequest((PFT_ACCEPT_REQUEST)lParam);
+            break;
+
+        case WM_APP_FT_ACCEPT_CLOSE:
+            if ( AcceptDialogWnd != NULL )
+                EndDialog(AcceptDialogWnd, IDCANCEL);
+            break;
+
         default:
             return DefWindowProcA(hWnd, message, wParam, lParam);
     }
@@ -998,6 +1010,8 @@ LRESULT onDestroy(HWND hWnd)
 
 INT_PTR CALLBACK FTAcceptDialog(HWND hDlg, UINT message, WPARAM wParam, LPARAM lParam)
 {
+    if ( message == WM_INITDIALOG )
+        AcceptDialogWnd = hDlg;
     return FileTransferDlg.openCb(hDlg, message, wParam, lParam);
 }
 
@@ -1678,6 +1692,34 @@ LRESULT onConnectionEnded(HWND hWnd, ULONG Generation)
         DestroyWindow(hWnd);
 
     return 0;
+}
+
+/**
+ * The ft receive thread asks, whether to accept a file (WM_APP_FT_ACCEPT).
+ * A stop closes the modal dialog with WM_APP_FT_ACCEPT_CLOSE.
+ */
+VOID onFileAcceptRequest(PFT_ACCEPT_REQUEST Request)
+{
+    INT answer = IDNO;
+
+    // not stopped before the dialog could open
+    if ( Request->Answer == 0 )
+    {
+        MessageBeep(MB_ICONEXCLAMATION);
+        answer = (INT)DialogBoxParamA(
+                    MainInstance, 
+                    MAKEINTRESOURCEA(IDD_ACCEPT_FT_DLG), 
+                    MainWindow, 
+                    FTAcceptDialog, 
+                    (LPARAM)Request->Text
+                );
+        AcceptDialogWnd = NULL;
+        if ( answer <= 0 )
+            answer = IDNO;
+    }
+
+    answerFileAcceptRequest(Request, answer);
+    releaseFileAcceptRequest(Request);
 }
 
 LRESULT onSelectFile(HWND hWnd, DWORD flags, HWND output, PCZZSTR prefix)

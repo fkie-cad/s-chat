@@ -469,3 +469,61 @@ LRESULT onGuiBridgeMessage(
     return 0;
 }
 #undef SHOW_STATUS_DURATION
+
+//
+// file accept request
+
+PFT_ACCEPT_REQUEST postFileAcceptRequest(
+    _In_ const char* BaseName
+)
+{
+    size_t textSize = strlen(BaseName) + 7; // "File: " and terminating 0
+    PFT_ACCEPT_REQUEST request = (PFT_ACCEPT_REQUEST)malloc(sizeof(FT_ACCEPT_REQUEST) + textSize);
+    if ( request == NULL )
+        return NULL;
+
+    request->AnswerEvent = CreateEventA(NULL, TRUE, FALSE, NULL);
+    if ( request->AnswerEvent == NULL )
+    {
+        free(request);
+        return NULL;
+    }
+    request->RefCount = 2; // caller and GUI thread
+    request->Answer = 0;
+    sprintf_s(request->Text, textSize, "File: %s", BaseName);
+
+    if ( MainWindow == NULL || !PostMessageA(MainWindow, WM_APP_FT_ACCEPT, 0, (LPARAM)request) )
+    {
+        CloseHandle(request->AnswerEvent);
+        free(request);
+        return NULL;
+    }
+
+    return request;
+}
+
+void answerFileAcceptRequest(
+    _In_ PFT_ACCEPT_REQUEST Request,
+    _In_ LONG Answer
+)
+{
+    if ( InterlockedCompareExchange(&Request->Answer, Answer, 0) == 0 )
+        SetEvent(Request->AnswerEvent);
+}
+
+void releaseFileAcceptRequest(
+    _In_ PFT_ACCEPT_REQUEST Request
+)
+{
+    if ( InterlockedDecrement(&Request->RefCount) == 0 )
+    {
+        CloseHandle(Request->AnswerEvent);
+        free(Request);
+    }
+}
+
+void closeFileAcceptDialog()
+{
+    if ( MainWindow != NULL )
+        PostMessageA(MainWindow, WM_APP_FT_ACCEPT_CLOSE, 0, 0);
+}

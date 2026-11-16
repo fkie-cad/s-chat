@@ -30,6 +30,22 @@
 #define WM_APP_ICON         (WM_APP + 7) // wParam: CONNECTION_STATUS
 #define WM_APP_FILE_BTN     (WM_APP + 8) // wParam: FILE_TRANSFER_STATUS
 #define WM_APP_CONNECTION_ENDED (WM_APP + 9) // wParam: connection generation
+#define WM_APP_FT_ACCEPT        (WM_APP + 10) // lParam: PFT_ACCEPT_REQUEST, one reference for the GUI thread
+#define WM_APP_FT_ACCEPT_CLOSE  (WM_APP + 11) // close an open accept dialog
+
+// answer of a request, that was stopped instead of answered by the user
+#define FT_ACCEPT_STOPPED (-1)
+
+/**
+ * Asks the user on the GUI thread, whether to accept a file transfer.
+ * Shared by the ft receive thread and the GUI thread, the last release frees it.
+ */
+typedef struct _FT_ACCEPT_REQUEST {
+    volatile LONG RefCount;
+    volatile LONG Answer; // 0 until answered: IDYES, IDNO, IDCANCEL or FT_ACCEPT_STOPPED
+    HANDLE AnswerEvent;   // set with the first answer
+    CHAR Text[1];
+} FT_ACCEPT_REQUEST, *PFT_ACCEPT_REQUEST;
 
 void setConnStatusOutput(
     _In_ HWND Output_
@@ -103,5 +119,30 @@ LRESULT onGuiBridgeMessage(
     _In_ WPARAM wParam,
     _In_ LPARAM lParam
 );
+
+/**
+ * Post an accept request for BaseName to the GUI thread.
+ * Returns the caller's reference, or NULL if it couldn't be posted.
+ */
+PFT_ACCEPT_REQUEST postFileAcceptRequest(
+    _In_ const char* BaseName
+);
+
+/**
+ * Answer the request, any thread. The first answer wins.
+ */
+void answerFileAcceptRequest(
+    _In_ PFT_ACCEPT_REQUEST Request,
+    _In_ LONG Answer
+);
+
+void releaseFileAcceptRequest(
+    _In_ PFT_ACCEPT_REQUEST Request
+);
+
+/**
+ * Close the accept dialog, if one is open.
+ */
+void closeFileAcceptDialog();
 
 #endif
