@@ -30,9 +30,6 @@ typedef int sendlen_t;
 #endif
 
 #include "../utils/Logger.h"
-extern Logger logger;
-extern size_t loggerId;
-
 
 int initS();
 

@@ -26,8 +26,6 @@
 
 
 #include "../utils/Logger.h"
-extern Logger logger;
-extern size_t loggerId;
 
 extern PSecurityFunctionTable g_pSSPI;
 

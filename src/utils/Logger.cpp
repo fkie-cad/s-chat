@@ -10,6 +10,9 @@
 
 #define LOG_BUFFER_SIZE (0x200)
 
+// the application's log, see Logger.h
+Logger logger;
+
 //
 // std::lock_guard unlocks the mutex for you when it goes out of scope. 
 // Its constructor calls mtx.lock(), and its destructor calls mtx.unlock() when the enclosing block exits. 

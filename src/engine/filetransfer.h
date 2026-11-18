@@ -60,8 +60,6 @@ FT_RECV_OBJECTS, *PFT_RECV_OBJECTS;
 
 
 #include "../utils/Logger.h"
-extern Logger logger;
-extern size_t loggerId;
 
 extern CredHandle hClientCreds;
 extern CredHandle hServerCreds;

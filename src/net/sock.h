@@ -13,8 +13,7 @@
 #include <stdint.h>
 
 #include "../utils/Logger.h"
-extern Logger logger;
-extern size_t loggerId;
+
 
 
 #define MAKE_UINTXX(_t_, _ptr_) ((_t_)*(_t_*)(_ptr_))

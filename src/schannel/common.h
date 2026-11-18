@@ -6,8 +6,6 @@
 #include <stdio.h>
 
 #include "../utils/Logger.h"
-extern size_t loggerId;
-extern Logger logger;
 
 /**
  * Print bytes array

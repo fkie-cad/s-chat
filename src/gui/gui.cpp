@@ -197,9 +197,6 @@ RECT InfoStatusOptRect;
 
 int rows_y[] = { 10, 50, 70, 140 };
 
-size_t loggerId = 0;
-Logger logger;
-
 SIZE_T MessageOptMaxText = 0;
 SIZE_T MessageOptFillThreash = 0;
 SIZE_T MessageOptDeleteSize = 0;

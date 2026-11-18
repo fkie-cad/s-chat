@@ -91,5 +91,13 @@ class Logger
 #endif
 };
 
+/**
+ * The application's log, shared by all threads, all methods lock internally.
+ * Defined in Logger.cpp.
+ */
+extern Logger logger;
+
+// id of the application's log file in logger
+constexpr size_t loggerId = 0;
 
 #endif
