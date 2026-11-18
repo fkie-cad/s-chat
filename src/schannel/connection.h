@@ -19,8 +19,10 @@
 #define MAX_CONN (0x1)
 
 #define IO_BUFFER_SIZE  (0x10000)
-#define RECEIVE_LOOP_SLEEP (0x80)
-#define SEND_LOOP_SLEEP (0x100)
+// receive loop: max wait for data, before the stop flag is checked again (ms)
+#define RECEIVE_WAIT_TIMEOUT (100)
+// send: give up, if the peer doesn't take any data for this long (ms)
+#define SEND_STALL_TIMEOUT (30000)
 
 
 

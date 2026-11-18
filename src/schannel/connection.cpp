@@ -997,6 +997,28 @@ allocateBuffer(
     return 0;
 }
 
+/**
+ * Wait until the socket is readable (Write: writable), at most TimeoutMs.
+ * Returns 1 if ready, 0 on timeout, SOCKET_ERROR on error.
+ */
+static int waitForSocket(
+    _In_ SOCKET Socket,
+    _In_ BOOL Write,
+    _In_ DWORD TimeoutMs
+)
+{
+    fd_set set;
+    TIMEVAL timeout;
+
+    FD_ZERO(&set);
+    FD_SET(Socket, &set);
+    timeout.tv_sec = TimeoutMs / 1000;
+    timeout.tv_usec = (TimeoutMs % 1000) * 1000;
+
+    // the first parameter is ignored on Windows
+    return select(0, Write ? NULL : &set, Write ? &set : NULL, NULL, &timeout);
+}
+
 SECURITY_STATUS sendSChannelData(
     _In_ PUCHAR pbMessage,
     _In_ ULONG cbMessage, 
@@ -1074,8 +1096,14 @@ SECURITY_STATUS sendSChannelData(
             scRet = WSAGetLastError();
             if ( scRet == WSAEWOULDBLOCK )
             {
-                Sleep(SEND_LOOP_SLEEP);
-                continue;                 // retry the REMAINING bytes — do NOT re-encrypt
+                // wait until the socket takes data again, give up on a stalled peer
+                int ready = waitForSocket(Socket, TRUE, SEND_STALL_TIMEOUT);
+                if ( ready == 0 )
+                    scRet = WSAETIMEDOUT;
+                else if ( ready == SOCKET_ERROR )
+                    scRet = WSAGetLastError();
+                else
+                    continue;             // retry the REMAINING bytes — do NOT re-encrypt
             }
             logger.logError(loggerId, scRet, "Sending data to server (3)\n");
             return scRet;
@@ -1168,6 +1196,17 @@ receiveSChannelData(
         // Read some data.
         if ( cbIoBuffer == 0 || scRet == SEC_E_INCOMPLETE_MESSAGE )
         {
+            // wait for data, wake up regularly to check the stop flag
+            int ready = waitForSocket(Socket, FALSE, RECEIVE_WAIT_TIMEOUT);
+            if ( ready == 0 )
+                continue;
+            if ( ready == SOCKET_ERROR )
+            {
+                logger.logError(loggerId, WSAGetLastError(), "waiting for data failed\n");
+                scRet = SEC_E_INTERNAL_ERROR;
+                break;
+            }
+
             cbData = recv(Socket, 
                           (PCHAR)(pbIoBuffer + cbIoBuffer), 
                           cbIoBufferLength - cbIoBuffer, 
@@ -1176,10 +1215,9 @@ receiveSChannelData(
             if ( cbData == SOCKET_ERROR )
             {
                 cbData = WSAGetLastError();
-                // get unblocking message polling some rest
+                // nothing there after all, wait again
                 if ( cbData == WSAEWOULDBLOCK )
                 {
-                    Sleep(RECEIVE_LOOP_SLEEP);
                     continue;
                 }
                 else
@@ -1362,8 +1400,6 @@ receiveSChannelData(
                 continue;
             }
         }
-
-        Sleep(RECEIVE_LOOP_SLEEP);
     }
 
 //clean:
