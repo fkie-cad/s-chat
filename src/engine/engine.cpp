@@ -87,6 +87,8 @@ static void initPeerSession(PPEER_SESSION Session)
     Session->Family = AF_UNSPEC;
     ZeroMemory(Session->CertHash, sizeof(Session->CertHash));
     ZeroMemory(Session->Name, sizeof(Session->Name));
+    Session->LocalId = SCHAT_ID_NONE;
+    Session->PeerId = SCHAT_ID_NONE;
     Session->Receiving = FALSE;
     initFTObject(&Session->FtSend);
     initFTObject(&Session->FtRecv);
@@ -149,6 +151,9 @@ int initClient(
     StringCbPrintfA(Peer.Ip, sizeof(Peer.Ip), "%s", Ip);
     StringCbPrintfA(Peer.Port, sizeof(Peer.Port), "%s", Port);
     Peer.Family = Family;
+    // fixed until the host hands out the ids (HELLO/WELCOME)
+    Peer.LocalId = SCHAT_ID_FIRST_CLIENT;
+    Peer.PeerId = SCHAT_ID_HOST;
 
     if ( !initSecurityInterface() )
     {
@@ -388,8 +393,10 @@ int handleConnection(
     
     //
     // fill target ip and port for possible file transfers
-
+    
     Peer.Family = raddr.ss_family;
+    Peer.LocalId = SCHAT_ID_HOST;
+    Peer.PeerId = SCHAT_ID_FIRST_CLIENT;
 
     if ( raddr.ss_family == AF_INET )
     {
@@ -677,8 +684,7 @@ int client_sendMessage(
         return s;
     }
     ZeroMemory(message, sizeof(SCHAT_MESSAGE_HEADER));
-    message->bh.size = cbMessage;
-    message->bh.type = MSG_TYPE_TEXT;
+    initBaseHeader(&message->bh, MSG_TYPE_TEXT, cbMessage, Peer.LocalId, Peer.PeerId);
     strcpy_s(message->name, MAX_NAME_LN, EngineConfig.Nick);
     message->name[MAX_NAME_LN-1] = 0;
     memcpy(message->data, Msg, MsgLen);
@@ -811,8 +817,7 @@ int client_sendFile(
     message = (PSCHAT_FILE_INFO_HEADER)infoBuffer;
     ZeroMemory(message, sizeof(SCHAT_FILE_INFO_HEADER));
     cbMessage = sizeof(SCHAT_FILE_INFO_HEADER) + base_name_ln;
-    message->bh.size = cbMessage;
-    message->bh.type = MSG_TYPE_FILE_INFO;
+    initBaseHeader(&message->bh, MSG_TYPE_FILE_INFO, cbMessage, Peer.LocalId, Peer.PeerId);
     if ( Peer.FtSend.flags&FT_FLAG_CANCEL )
         message->bh.flags = MSG_FLAG_STOP;
     strcpy_s(message->name, MAX_NAME_LN, EngineConfig.Nick);
@@ -824,7 +829,7 @@ int client_sendFile(
     message->base_name[base_name_ln] = 0;
 
 #ifdef DEBUG_PRINT
-    logger.logInfo(loggerId, 0, "sending\nfile_size: 0x%zx\nbase_name: %s (0x%x)\n", message->file_size, message->base_name, message->base_name_ln);
+    logger.logInfo(loggerId, 0, "sending\nfile_size: 0x%llx\nbase_name: %s (0x%x)\n", message->file_size, message->base_name, message->base_name_ln);
     logger.logInfo(loggerId, 0, "hash: ");
     printBytes(message->sha256, SHA256_BYTES_LN, 0, "");
 #endif
@@ -1091,7 +1096,6 @@ ULONG WINAPI sendDataThread(LPVOID Param)
     {
         message = (PSCHAT_FILE_DATA_HEADER)buffer;
         ZeroMemory(message, sizeof(SCHAT_FILE_DATA_HEADER));
-        message->bh.type = MSG_TYPE_FILE_DATA;
         if ( session->FtSend.flags&FT_FLAG_CANCEL
             || !session->FtSend.running )
         {
@@ -1113,7 +1117,7 @@ ULONG WINAPI sendDataThread(LPVOID Param)
                 goto clean;
             }
         }
-        message->bh.size = cbMessage;
+        initBaseHeader(&message->bh, MSG_TYPE_FILE_DATA, cbMessage, session->LocalId, session->PeerId);
 
         offset += block_size;
 
@@ -1135,7 +1139,6 @@ ULONG WINAPI sendDataThread(LPVOID Param)
     {
         message = (PSCHAT_FILE_DATA_HEADER)buffer;
         ZeroMemory(message, sizeof(SCHAT_FILE_DATA_HEADER));
-        message->bh.type = MSG_TYPE_FILE_DATA;
         if ( session->FtSend.flags&FT_FLAG_CANCEL )
         {
             message->bh.flags = MSG_FLAG_STOP;
@@ -1157,7 +1160,7 @@ ULONG WINAPI sendDataThread(LPVOID Param)
         }
 
         cbMessage = (ULONG)(sizeof(SCHAT_BASE_HEADER) + rest);
-        message->bh.size = cbMessage;
+        initBaseHeader(&message->bh, MSG_TYPE_FILE_DATA, cbMessage, session->LocalId, session->PeerId);
         
         offset += rest;
 

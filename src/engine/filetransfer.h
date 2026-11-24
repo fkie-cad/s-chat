@@ -87,7 +87,8 @@ void sendReceivedFileInfo(
     _In_ const char* label,
     _In_ const char* name,
     _In_ bool self,
-    _In_ PTLS_CHANNEL Channel
+    _In_ PTLS_CHANNEL Channel,
+    _In_ PPEER_SESSION Session
 );
 
 int sendAcceptedFileInfo(
@@ -95,7 +96,8 @@ int sendAcceptedFileInfo(
     _In_ const char* name,
     _In_ const char* path,
     _In_ size_t path_ln,
-    _In_ PTLS_CHANNEL Channel
+    _In_ PTLS_CHANNEL Channel,
+    _In_ PPEER_SESSION Session
 );
 
 int saveFile(

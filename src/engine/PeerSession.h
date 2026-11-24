@@ -24,6 +24,9 @@ typedef struct _PEER_SESSION {
     ADDRESS_FAMILY Family = AF_UNSPEC;
     UINT8 CertHash[CERT_HASH_BYTES_LN] = {0};
     CHAR Name[MAX_NAME_LN] = {0};
+    // protocol ids: the host is SCHAT_ID_HOST, a client gets its id from the host
+    UINT32 LocalId = SCHAT_ID_NONE;
+    UINT32 PeerId = SCHAT_ID_NONE;
 
     BOOL Receiving = FALSE;
     

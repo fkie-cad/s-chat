@@ -52,17 +52,20 @@ typedef USHORT ADDRESS_FAMILY;
 
 #pragma pack(1)
 typedef struct _SCHAT_BASE_HEADER {
-    uint64_t type; // 
-    size_t size; // size of header: SCHAT_BASE_HEADER + other header
-    uint32_t flags; // see MSG_FLAG_XXX
+    UINT16 version; // SCHAT_PROTOCOL_VERSION
+    UINT16 type; // MSG_TYPE_XXX
+    UINT32 size; // size of the whole message: SCHAT_BASE_HEADER + other header + data
+    UINT32 from; // id of the sender, see SCHAT_ID_XXX
+    UINT32 to; // id of the recipient, SCHAT_ID_ALL: everybody
+    UINT32 flags; // see MSG_FLAG_XXX
 } SCHAT_BASE_HEADER, *PSCHAT_BASE_HEADER;
 #pragma pack()
 
 
 #pragma pack(1)
 typedef struct _SCHAT_DATA_HEADER {
-    uint32_t Size; // size of data
-    uint32_t Offset; // offset into data
+    UINT32 Size; // size of data
+    UINT32 Offset; // offset into data
 } SCHAT_DATA_HEADER, *PSCHAT_DATA_HEADER;
 #pragma pack()
 
@@ -80,7 +83,7 @@ typedef struct _SCHAT_HELLO_HEADER {
 typedef struct _SCHAT_MESSAGE_HEADER {
     SCHAT_BASE_HEADER bh;
     char name[MAX_NAME_LN];
-    uint32_t data_ln;
+    UINT32 data_ln;
     char data[1];
 } SCHAT_MESSAGE_HEADER, *PSCHAT_MESSAGE_HEADER;
 #pragma pack()
@@ -89,10 +92,10 @@ typedef struct _SCHAT_MESSAGE_HEADER {
 #pragma pack(1)
 typedef struct _SCHAT_FILE_INFO_HEADER {
     SCHAT_BASE_HEADER bh;
-    size_t file_size;
-    uint8_t sha256[SHA256_BYTES_LN];
+    UINT64 file_size;
+    UINT8 sha256[SHA256_BYTES_LN];
     char name[MAX_NAME_LN];
-    uint32_t base_name_ln;
+    UINT32 base_name_ln;
     char base_name[1];
 } SCHAT_FILE_INFO_HEADER, *PSCHAT_FILE_INFO_HEADER;
 #pragma pack()
@@ -102,7 +105,7 @@ typedef struct _SCHAT_FILE_INFO_HEADER {
 typedef struct _SCHAT_FILE_STATUS_HEADER {
     SCHAT_BASE_HEADER bh;
     char name[MAX_NAME_LN];
-    uint32_t base_name_ln;
+    UINT32 base_name_ln;
     char base_name[1];
 } SCHAT_FILE_STATUS_HEADER, *PSCHAT_FILE_STATUS_HEADER;
 #pragma pack()
@@ -111,16 +114,23 @@ typedef struct _SCHAT_FILE_STATUS_HEADER {
 #pragma pack(1)
 typedef struct _SCHAT_FILE_DATA_HEADER {
     SCHAT_BASE_HEADER bh;
-    uint8_t data[1];
+    UINT8 data[1];
 } SCHAT_FILE_DATA_HEADER, *PSCHAT_FILE_DATA_HEADER;
 #pragma pack()
 
 
-#define MSG_TYPE_HELLO (0x00000000484c4c45)
-#define MSG_TYPE_TEXT (0x0000000054584554)
-#define MSG_TYPE_FILE_INFO (0x00004F464E495446)
-#define MSG_TYPE_FILE_DATA (0x0000415441445446)
-#define MSG_TYPE_FT_STATUS (0x5355544154535446)
+#define SCHAT_PROTOCOL_VERSION (2)
+
+// ids of the participants, the host hands them out
+#define SCHAT_ID_NONE (0)
+#define SCHAT_ID_HOST (1)
+#define SCHAT_ID_FIRST_CLIENT (2)
+#define SCHAT_ID_ALL (0xFFFFFFFF)
+
+#define MSG_TYPE_TEXT      (0x0010)
+#define MSG_TYPE_FILE_INFO (0x0020)
+#define MSG_TYPE_FT_STATUS (0x0021)
+#define MSG_TYPE_FILE_DATA (0x0022)
 
 #define MSG_FLAG_STOP   (0x1) // stop the receiving loop after handling a message
 #define MSG_FLAG_ACCEPT (0x2) // accept sth. 
@@ -128,8 +138,23 @@ typedef struct _SCHAT_FILE_DATA_HEADER {
 
 
 
-
-
+/**
+ * Fill the base header of a message, the flags are left as they are.
+ */
+inline void initBaseHeader(
+    _Inout_ PSCHAT_BASE_HEADER Header,
+    _In_ UINT16 Type,
+    _In_ UINT32 Size,
+    _In_ UINT32 From,
+    _In_ UINT32 To
+)
+{
+    Header->version = SCHAT_PROTOCOL_VERSION;
+    Header->type = Type;
+    Header->size = Size;
+    Header->from = From;
+    Header->to = To;
+}
 
 typedef struct _CONNECTION_DATA
 {

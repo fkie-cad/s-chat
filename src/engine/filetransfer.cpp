@@ -60,7 +60,8 @@ void sendReceivedFileInfo(
     _In_ const char* label,
     _In_ const char* name,
     _In_ bool self,
-    _In_ PTLS_CHANNEL Channel
+    _In_ PTLS_CHANNEL Channel,
+    _In_ PPEER_SESSION Session
 )
 {
     uint8_t hash[SHA256_BYTES_LN];
@@ -90,8 +91,7 @@ void sendReceivedFileInfo(
         return;
     }
     ZeroMemory(message, msgb_size);
-    message->bh.size = msgb_size;
-    message->bh.type = MSG_TYPE_TEXT;
+    initBaseHeader(&message->bh, MSG_TYPE_TEXT, (uint32_t)msgb_size, Session->LocalId, Session->PeerId);
     message->bh.flags = MSG_FLAG_STOP;
     strcpy_s(message->name, MAX_NAME_LN, name);
     message->name[MAX_NAME_LN-1] = 0;
@@ -120,7 +120,8 @@ int sendAcceptedFileInfo(
     _In_ const char* name,
     _In_ const char* path,
     _In_ size_t path_ln,
-    _In_ PTLS_CHANNEL Channel
+    _In_ PTLS_CHANNEL Channel,
+    _In_ PPEER_SESSION Session
 )
 {
     int s = 0;
@@ -139,8 +140,7 @@ int sendAcceptedFileInfo(
         return s;
     }
     ZeroMemory(message, msgb_size);
-    message->bh.size = msgb_size;
-    message->bh.type = MSG_TYPE_FT_STATUS;
+    initBaseHeader(&message->bh, MSG_TYPE_FT_STATUS, (uint32_t)msgb_size, Session->LocalId, Session->PeerId);
     message->bh.flags = MSG_FLAG_STOP | flag;
     message->base_name_ln = (uint32_t)base_name_ln;
     memcpy(message->base_name, base_name, base_name_ln); // strcpy_s aborts due to wrong checks
@@ -318,7 +318,8 @@ ULONG WINAPI recvFTDataThread(
         rtd->name,
         rtd->ftd->path,
         rtd->ftd->path_ln,
-        channel
+        channel,
+        session
     );
     
     if ( answer != IDYES || s != 0 )

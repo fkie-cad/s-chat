@@ -59,7 +59,7 @@ int handleMessage(
     PPEER_SESSION session = (PPEER_SESSION)UserData;
 
 #ifdef DEBUG_PRINT_MESSAGE
-    logger.logInfo(loggerId, 0, "handleMessage %.*s:\n", 8, (CHAR*)&bh->type);
+    logger.logInfo(loggerId, 0, "handleMessage 0x%x:\n", bh->type);
 #endif
 
     if ( dataSize < sizeof(SCHAT_BASE_HEADER) || dataSize < bh->size )
@@ -72,6 +72,20 @@ int handleMessage(
         s = SCHAT_ERROR_CORRUPTED_DATA;
         goto clean;
     }
+
+    if ( bh->version != SCHAT_PROTOCOL_VERSION )
+    {
+        logger.logError(loggerId, bh->version, "unsupported protocol version\n");
+        showInfoStatus("The peer uses an incompatible version!");
+
+        *running = FALSE;
+        s = SCHAT_ERROR_VERSION;
+        goto clean;
+    }
+
+    // not meant for us
+    if ( bh->to != session->LocalId && bh->to != SCHAT_ID_ALL )
+        goto clean;
 
     // stop the receiving loop
     if ( bh->flags & MSG_FLAG_STOP )
@@ -273,7 +287,7 @@ int handleFileInfoMessage(
     ((CHAR*)data)[dataSize-1] = 0;
        
 #ifdef DEBUG_PRINT_MESSAGE
-    logger.logInfo(loggerId, 0, "file_size: 0x%zx\nbase_name: %s (0x%x)\n", info->file_size, info->base_name, info->base_name_ln);
+    logger.logInfo(loggerId, 0, "file_size: 0x%llx\nbase_name: %s (0x%x)\n", info->file_size, info->base_name, info->base_name_ln);
     logger.logInfo(loggerId, 0, "hash: ");
     printBytes(info->sha256, SHA256_BYTES_LN, 0, "");
 #endif
@@ -334,7 +348,7 @@ int handleFileInfoMessage(
 
     // fill transfer struct
     ftd->file = file;
-    ftd->size = info->file_size;
+    ftd->size = (size_t)info->file_size;
     ftd->written = 0;
     
     // fills other name for receiver side
@@ -342,13 +356,13 @@ int handleFileInfoMessage(
     Session->Name[MAX_NAME_LN-1] = 0;
 
 #ifdef DEBUG_PRINT_MESSAGE
-    logger.logInfo(loggerId, 0, "%s : base_name: %s, size: 0x%zx\n", info->name, info->base_name, info->file_size);
+    logger.logInfo(loggerId, 0, "%s : base_name: %s, size: 0x%llx\n", info->name, info->base_name, info->file_size);
 #endif
 
     showSentFileInfo(
         FT_INFO_LABEL_SENDING,
         info->sha256,
-        info->file_size,
+        (size_t)info->file_size,
         info->base_name,
         info->base_name_ln,
         info->name,
@@ -506,7 +520,8 @@ clean:
                 label,
                 name,
                 self,
-                rtd->Channel
+                rtd->Channel,
+                Session
             );
         }
         *ft_finished = (ftd->file == NULL);

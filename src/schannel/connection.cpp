@@ -1081,8 +1081,7 @@ SECURITY_STATUS sendSChannelData(
         logger.logError(loggerId, scRet, "EncryptMessage failed (%s)\n", getSecErrorString(scRet));
         return scRet;
     }
-
-
+    
     // 
     // Send the encrypted data to the server.
     //
@@ -1113,45 +1112,6 @@ SECURITY_STATUS sendSChannelData(
         sent += (ULONG)n;
     }
 
-    //cbData = send(Socket,
-    //              (PCHAR)pbIoBuffer,
-    //              Buffers[0].cbBuffer + Buffers[1].cbBuffer + Buffers[2].cbBuffer,
-    //              0);
-    //if ( cbData == SOCKET_ERROR || cbData == 0 )
-    //{
-    //    //deleteSecurityContext(Context);
-    //
-    //    scRet = WSAGetLastError();
-    //    logger.logError(loggerId, scRet, "Sending data to server (3)\n");
-    //    if ( scRet == WSAEWOULDBLOCK || scRet == 0 )
-    //    {
-    //        logger.logInfo(loggerId, 0, " retry sending\n");
-    //        Sleep(SEND_LOOP_SLEEP);
-    //        return sendSChannelData(
-    //                    pbMessage,
-    //                    cbMessage, 
-    //                    Socket,
-    //                    Context,
-    //                    pSizes,
-    //                    pbIoBuffer,
-    //                    cbIoBuffer
-    //                );
-    //    }
-    //    else
-    //    {
-    //        logger.logInfo(loggerId, 0, " break\n");
-    //        return scRet;
-    //    }
-    //}
-
-//#ifdef DEBUG_PRINT
-//    logger.logInfo(loggerId, 0, "0x%x bytes of application data sent\n", cbData);
-//#endif
-//#ifdef DEBUG_PRINT_HEX_DUMP
-//    PrintHexDump(cbData, pbIoBuffer);
-//    logger.logInfo(loggerId, 0, "\n");
-//#endif
-    
     return SEC_E_OK;
 }
 
