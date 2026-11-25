@@ -24,6 +24,14 @@ int handleMessage(
     _Inout_ BOOL* running
 );
 
+/**
+ * Send HELLO (client) or WELCOME (host) with the own name.
+ */
+int sendHandshake(
+    _In_ PPEER_SESSION Session,
+    _In_ UINT16 Type
+);
+
 void reapRecvThread(
     _In_ PPEER_SESSION Session
 );

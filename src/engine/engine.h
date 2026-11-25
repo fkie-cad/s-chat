@@ -84,9 +84,4 @@ void client_setConfig(
     _In_ const APP_CONFIG* Config
 );
 
-void showMessages(
-    _In_ PSCHAT_MESSAGE_HEADER message, 
-    _In_ BOOL self
-);
-
 #endif

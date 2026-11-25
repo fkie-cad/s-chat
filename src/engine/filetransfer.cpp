@@ -36,22 +36,15 @@ void showSentFileInfo(
         hashToString(sha256, SHA256_BYTES_LN, sHash, SHA256_STRING_BUFFER_LN);
     
     size_t msgd_ln = 52 + SHA256_STRING_LN + base_name_ln + (2*strlen(label));
-    size_t smsg_size = sizeof(SCHAT_MESSAGE_HEADER) + msgd_ln;
-    
-    uint8_t* msgb = new uint8_t[smsg_size];
-    PSCHAT_MESSAGE_HEADER smsg = (PSCHAT_MESSAGE_HEADER)msgb;
+    char* msgd = new char[msgd_ln];
 
-    strcpy_s(smsg->name, MAX_NAME_LN, name);
-    smsg->name[MAX_NAME_LN-1] = 0;
-    smsg->data_ln = (uint32_t)msgd_ln;
-    char* msgd = smsg->data;
     if ( sha256 != NULL )
         StringCchPrintfA(msgd, msgd_ln, "[%s]\r\nfile: %s\r\nsize: 0x%zx\r\nhash: %s\r\n[\\%s]\r\n", label, base_name, size, sHash, label);
     else
         StringCchPrintfA(msgd, msgd_ln, "[%s]\r\nfile: %s\r\n[\\%s]\r\n", label, base_name, label); 
     
-    showMessages(smsg, self);
-    delete[] msgb;
+    showMessages(name, msgd, self);
+    delete[] msgd;
 }
 
 void sendReceivedFileInfo(
@@ -93,8 +86,6 @@ void sendReceivedFileInfo(
     ZeroMemory(message, msgb_size);
     initBaseHeader(&message->bh, MSG_TYPE_TEXT, (uint32_t)msgb_size, Session->LocalId, Session->PeerId);
     message->bh.flags = MSG_FLAG_STOP;
-    strcpy_s(message->name, MAX_NAME_LN, name);
-    message->name[MAX_NAME_LN-1] = 0;
     message->data_ln = (uint32_t)msgd_ln;
     char* msgd = message->data;
     if ( success )
@@ -102,7 +93,7 @@ void sendReceivedFileInfo(
     else
         sprintf_s(msgd, msgd_ln, "[%s]\r\nfile: %s\r\n[\\%s]", label, base_name, label); 
 
-    showMessages(message, self);
+    showMessages(name, message->data, self);
 
     // showMessages(msg, TRUE);
     int n = TlsChannel_send(Channel, message, (ULONG)msgb_size);

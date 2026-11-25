@@ -89,6 +89,7 @@ static void initPeerSession(PPEER_SESSION Session)
     ZeroMemory(Session->Name, sizeof(Session->Name));
     Session->LocalId = SCHAT_ID_NONE;
     Session->PeerId = SCHAT_ID_NONE;
+    Session->State = SESSION_STATE_HANDSHAKE;
     Session->Receiving = FALSE;
     initFTObject(&Session->FtSend);
     initFTObject(&Session->FtRecv);
@@ -151,8 +152,8 @@ int initClient(
     StringCbPrintfA(Peer.Ip, sizeof(Peer.Ip), "%s", Ip);
     StringCbPrintfA(Peer.Port, sizeof(Peer.Port), "%s", Port);
     Peer.Family = Family;
-    // fixed until the host hands out the ids (HELLO/WELCOME)
-    Peer.LocalId = SCHAT_ID_FIRST_CLIENT;
+    // the own id comes with the host's WELCOME
+    Peer.LocalId = SCHAT_ID_NONE;
     Peer.PeerId = SCHAT_ID_HOST;
 
     if ( !initSecurityInterface() )
@@ -195,6 +196,10 @@ int initClient(
     showCertSha(hash);
 
     s = TlsChannel_setup(&Peer.Channel, TRUE);
+    if ( s != 0 )
+        goto clean;
+
+    s = sendHandshake(&Peer, MSG_TYPE_HELLO);
     if ( s != 0 )
         goto clean;
 
@@ -395,8 +400,11 @@ int handleConnection(
     // fill target ip and port for possible file transfers
     
     Peer.Family = raddr.ss_family;
+    // a new client: no handshake, no id, no name yet
+    Peer.State = SESSION_STATE_HANDSHAKE;
     Peer.LocalId = SCHAT_ID_HOST;
-    Peer.PeerId = SCHAT_ID_FIRST_CLIENT;
+    Peer.PeerId = SCHAT_ID_NONE;
+    ZeroMemory(Peer.Name, sizeof(Peer.Name));
 
     if ( raddr.ss_family == AF_INET )
     {
@@ -661,7 +669,7 @@ int client_sendMessage(
     //if ( !logInitialized )
     //    initLog(REL_NAME);
 
-    if ( Peer.Channel.Socket == INVALID_SOCKET )
+    if ( Peer.State != SESSION_STATE_READY || Peer.Channel.Socket == INVALID_SOCKET )
     {
         s = SCHAT_ERROR_INVALID_SOCKET;
         logger.logError(loggerId, s, "ConnectSocket invalid\n");
@@ -685,14 +693,12 @@ int client_sendMessage(
     }
     ZeroMemory(message, sizeof(SCHAT_MESSAGE_HEADER));
     initBaseHeader(&message->bh, MSG_TYPE_TEXT, cbMessage, Peer.LocalId, Peer.PeerId);
-    strcpy_s(message->name, MAX_NAME_LN, EngineConfig.Nick);
-    message->name[MAX_NAME_LN-1] = 0;
     memcpy(message->data, Msg, MsgLen);
     message->data[MsgLen] = 0;
     message->data_ln = MsgLen;
 
     // show message to myself
-    showMessages(message, TRUE);
+    showMessages(EngineConfig.Nick, message->data, TRUE);
 #ifdef DEBUG_PRINT_MESSAGE
     logger.logInfo(loggerId, 0, "you: %s\n", message->data);
 #endif
@@ -754,7 +760,7 @@ int client_sendFile(
     //
     // check status
 
-    if ( Peer.Channel.Socket == INVALID_SOCKET )
+    if ( Peer.State != SESSION_STATE_READY || Peer.Channel.Socket == INVALID_SOCKET )
     {
         s = SCHAT_ERROR_INVALID_SOCKET;
         logger.logError(loggerId, s, "ConnectSocket invalid\n");
@@ -1041,7 +1047,6 @@ ULONG WINAPI sendDataThread(LPVOID Param)
     //
     // wait for accepting answer
 
-    session->Name[0] = 0;
     s = receiveSChannelData(
             session->FtSendChannel.Socket,
             sCreds,

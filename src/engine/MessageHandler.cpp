@@ -19,7 +19,8 @@
 
 static int handleTextMessage(
     _In_ PVOID data,
-    _In_ ULONG dataSize
+    _In_ ULONG dataSize,
+    _In_ PPEER_SESSION Session
 );
 
 static int handleFTStatusMessage(
@@ -42,6 +43,12 @@ static int handleFileDataMessage(
     _Out_ bool* ft_finished
 );
 
+static int handleHandshakeMessage(
+    _In_ PVOID data,
+    _In_ ULONG dataSize,
+    _In_ PPEER_SESSION Session,
+    _In_ ULONG type
+);
 
 
 int handleMessage(
@@ -94,6 +101,15 @@ int handleMessage(
         goto clean;
     }
 
+    // until the handshake is done, only HELLO / WELCOME / REJECT are allowed
+    if ( session->State != SESSION_STATE_READY )
+    {
+        s = handleHandshakeMessage(data, dataSize, session, type);
+        if ( s != 0 )
+            *running = FALSE;
+        goto clean;
+    }
+
     // not meant for us
     if ( bh->to != session->LocalId && bh->to != SCHAT_ID_ALL )
         goto clean;
@@ -107,7 +123,8 @@ int handleMessage(
     if ( bh->type == MSG_TYPE_TEXT )
     {
         s = handleTextMessage(
-                data, 
+                dataSize,
+                session
                 dataSize
             );
     }
@@ -161,7 +178,8 @@ clean:
 
 int handleTextMessage(
     _In_ PVOID data,
-    _In_ ULONG dataSize
+    _In_ ULONG dataSize,
+    _In_ PPEER_SESSION Session
 )
 {
     int s = 0;
@@ -175,15 +193,14 @@ int handleTextMessage(
     
     
     PSCHAT_MESSAGE_HEADER message = (PSCHAT_MESSAGE_HEADER)data;
-    message->name[MAX_NAME_LN-1] = 0;
     ((CHAR*)data)[dataSize-1] = 0;
     if ( strlen(message->data)+1 >= (UINT32)-1 )
         return ERROR_INVALID_PARAMETER;
     message->data_ln = (uint32_t)strlen(message->data)+1;
 #ifdef DEBUG_PRINT_MESSAGE
-    logger.logInfo(loggerId, 0, "%s : %s\n", message->name, message->data);
+    logger.logInfo(loggerId, 0, "%s : %s\n", Session->Name, message->data);
 #endif
-    showMessages(message, FALSE);
+    showMessages(Session->Name, message->data, FALSE);
 
     return s;
 }
@@ -212,13 +229,6 @@ int handleFTStatusMessage(
     message->name[MAX_NAME_LN-1] = 0;
     message->base_name[message->base_name_ln] = 0;
 
-    // fills other name for sender side
-    s = StringCchPrintfA(Session->Name, MAX_NAME_LN, "%s", message->name);
-    if ( s != 0 )
-        return s;
-
-    Session->Name[MAX_NAME_LN-1] = 0;
-
     if ( message->bh.flags & MSG_FLAG_CANCEL )
     {
         showSentFileInfo(
@@ -227,7 +237,7 @@ int handleFTStatusMessage(
             0,
             message->base_name,
             message->base_name_ln,
-            message->name,
+            Session->Name,
             false
         );
         return SCHAT_ERROR_FT_NOT_ACCEPTED;
@@ -362,10 +372,6 @@ int handleFileInfoMessage(
     ftd->size = (size_t)info->file_size;
     ftd->written = 0;
     
-    // fills other name for receiver side
-    strcpy_s(Session->Name, MAX_NAME_LN, info->name);
-    Session->Name[MAX_NAME_LN-1] = 0;
-
 #ifdef DEBUG_PRINT_MESSAGE
     logger.logInfo(loggerId, 0, "%s : base_name: %s, size: 0x%llx\n", info->name, info->base_name, info->file_size);
 #endif
@@ -671,4 +677,134 @@ int cleanFileReceive(PPEER_SESSION Session, bool Success, DWORD OwnerThreadId)
     toggleFileBtn(FILE_TRANSFER_STATUS::STOPPED);
     
     return 0;
+}
+
+//
+// handshake
+
+/**
+ * Copy the name of a HELLO / WELCOME into the session.
+ */
+static bool readHandshakeName(
+    _In_ PVOID data,
+    _In_ ULONG dataSize,
+    _In_ PPEER_SESSION Session
+)
+{
+    PSCHAT_HELLO_HEADER message = (PSCHAT_HELLO_HEADER)data;
+
+    if ( dataSize < sizeof(SCHAT_HELLO_HEADER)
+      || message->name_ln >= MAX_NAME_LN
+      || message->name_ln > dataSize - offsetof(SCHAT_HELLO_HEADER, name) )
+        return false;
+
+    memcpy(Session->Name, message->name, message->name_ln);
+    Session->Name[message->name_ln] = 0;
+
+    return true;
+}
+
+int sendHandshake(
+    _In_ PPEER_SESSION Session,
+    _In_ UINT16 Type
+)
+{
+    UCHAR buffer[sizeof(SCHAT_HELLO_HEADER) + MAX_NAME_LN];
+    PSCHAT_HELLO_HEADER message = (PSCHAT_HELLO_HEADER)buffer;
+    size_t nameLn = strnlen(EngineConfig.Nick, MAX_NAME_LN - 1);
+    UINT32 cbMessage = (UINT32)(sizeof(SCHAT_HELLO_HEADER) + nameLn);
+
+    ZeroMemory(buffer, sizeof(buffer));
+    initBaseHeader(&message->bh, Type, cbMessage, Session->LocalId, Session->PeerId);
+    message->name_ln = (UINT32)nameLn;
+    memcpy(message->name, EngineConfig.Nick, nameLn);
+
+    return TlsChannel_send(&Session->Channel, message, cbMessage);
+}
+
+static void sendReject(
+    _In_ PPEER_SESSION Session,
+    _In_ UINT32 Reason
+)
+{
+    SCHAT_REJECT_HEADER message;
+
+    ZeroMemory(&message, sizeof(message));
+    initBaseHeader(&message.bh, MSG_TYPE_REJECT, sizeof(message), Session->LocalId, Session->PeerId);
+    message.reason = Reason;
+
+    TlsChannel_send(&Session->Channel, &message, sizeof(message));
+}
+
+/**
+ * Messages before the handshake is done:
+ * the host expects HELLO, the client WELCOME or REJECT.
+ * Anything else ends the connection.
+ */
+int handleHandshakeMessage(
+    _In_ PVOID data,
+    _In_ ULONG dataSize,
+    _In_ PPEER_SESSION Session,
+    _In_ ULONG type
+)
+{
+    int s = 0;
+    PSCHAT_BASE_HEADER bh = (PSCHAT_BASE_HEADER)data;
+    CHAR info[MAX_NAME_LN + 0x20];
+
+    if ( type == ENGINE_TYPE_SERVER && bh->type == MSG_TYPE_HELLO )
+    {
+        if ( !readHandshakeName(data, dataSize, Session) )
+        {
+            sendReject(Session, SCHAT_REJECT_PROTOCOL);
+            s = SCHAT_ERROR_PROTOCOL;
+            goto clean;
+        }
+
+        Session->PeerId = SCHAT_ID_FIRST_CLIENT;
+        s = sendHandshake(Session, MSG_TYPE_WELCOME);
+        if ( s != 0 )
+            goto clean;
+
+        // name and ids are complete, before the session is ready
+        Session->State = SESSION_STATE_READY;
+        sprintf_s(info, sizeof(info), "%s joined", Session->Name);
+        showMessages(info, MSG_TYPE_INFO);
+    }
+    else if ( type == ENGINE_TYPE_CLIENT && bh->type == MSG_TYPE_WELCOME )
+    {
+        if ( bh->from != SCHAT_ID_HOST 
+          || bh->to == SCHAT_ID_NONE 
+          || bh->to == SCHAT_ID_HOST
+          || !readHandshakeName(data, dataSize, Session) )
+        {
+            s = SCHAT_ERROR_PROTOCOL;
+            goto clean;
+        }
+
+        Session->LocalId = bh->to;
+        Session->PeerId = bh->from;
+        // name and ids are complete, before the session is ready
+        Session->State = SESSION_STATE_READY;
+        sprintf_s(info, sizeof(info), "connected to %s", Session->Name);
+        showMessages(info, MSG_TYPE_INFO);
+    }
+    else if ( type == ENGINE_TYPE_CLIENT && bh->type == MSG_TYPE_REJECT )
+    {
+        showInfoStatus("Rejected by the host");
+        s = SCHAT_ERROR_REJECTED;
+    }
+    else
+    {
+        s = SCHAT_ERROR_PROTOCOL;
+    }
+
+clean:
+    if ( s == SCHAT_ERROR_PROTOCOL )
+    {
+        logger.logError(loggerId, s, "unexpected handshake message 0x%x\n", bh->type);
+        showInfoStatus("Protocol error");
+    }
+
+    return s;
 }

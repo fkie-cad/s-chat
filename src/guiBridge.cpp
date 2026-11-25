@@ -281,18 +281,18 @@ ULONG WINAPI notify(
 } 
 
 void showMessages(
-    _In_ PSCHAT_MESSAGE_HEADER message, 
+    _In_ const char* name, 
+    _In_ const char* text, 
     _In_ BOOL self
 )
 {
-    size_t textSize = strlen(message->data) + 1;
+    size_t textSize = strlen(text) + 1;
     PGUI_CHAT_MESSAGE chat = (PGUI_CHAT_MESSAGE)malloc(sizeof(GUI_CHAT_MESSAGE) + textSize);
     if ( chat == NULL )
         return;
 
-    memcpy(chat->Name, message->name, MAX_NAME_LN);
-    chat->Name[MAX_NAME_LN-1] = 0;
-    memcpy(chat->Text, message->data, textSize);
+    strncpy_s(chat->Name, MAX_NAME_LN, name, _TRUNCATE);
+    memcpy(chat->Text, text, textSize);
 
     postToGui(WM_APP_CHAT_MESSAGE, self, chat);
 }

@@ -4,14 +4,19 @@
 #include "../values.h"
 #include "../schannel/TlsChannel.h"
 #include "filetransfer.h"
+#include <atomic>
 
+
+// handshake state of a session
+#define SESSION_STATE_HANDSHAKE (0) // waiting for HELLO (host) or WELCOME (client)
+#define SESSION_STATE_READY (1)
 
 
 /**
  * State of one connected peer.
  * Ip, Port, Family and CertHash are written while connecting, before the
  * receive loop and any ft thread start, and are read-only afterwards.
- * Name is written by the thread running the (single) file transfer.
+ * Name and the ids are set by the handshake, before State becomes READY, and are read-only afterwards.
  * Ft* is the file transfer state, guarded by FtMtx.
  * Never ZeroMemory this struct (TLS_CHANNEL), use initPeerSession.
  */
@@ -27,7 +32,9 @@ typedef struct _PEER_SESSION {
     // protocol ids: the host is SCHAT_ID_HOST, a client gets its id from the host
     UINT32 LocalId = SCHAT_ID_NONE;
     UINT32 PeerId = SCHAT_ID_NONE;
-
+    // SESSION_STATE_XXX
+    std::atomic<LONG> State{SESSION_STATE_HANDSHAKE};
+    
     BOOL Receiving = FALSE;
     
     std::mutex FtMtx;

@@ -89,7 +89,8 @@ void AppendWindowTextA(
 );
 
 void showMessages(
-    _In_ PSCHAT_MESSAGE_HEADER message, 
+    _In_ const char* name, 
+    _In_ const char* text, 
     _In_ BOOL self
 );
 

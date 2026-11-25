@@ -63,26 +63,26 @@ typedef struct _SCHAT_BASE_HEADER {
 
 
 #pragma pack(1)
-typedef struct _SCHAT_DATA_HEADER {
-    UINT32 Size; // size of data
-    UINT32 Offset; // offset into data
-} SCHAT_DATA_HEADER, *PSCHAT_DATA_HEADER;
+// HELLO (client -> host) and WELCOME (host -> client): the sender's name
+typedef struct _SCHAT_HELLO_HEADER {
+    SCHAT_BASE_HEADER bh;
+    UINT32 name_ln; // without terminating 0
+    char name[1];
+} SCHAT_HELLO_HEADER, *PSCHAT_HELLO_HEADER;
 #pragma pack()
 
 
 #pragma pack(1)
-typedef struct _SCHAT_HELLO_HEADER {
+typedef struct _SCHAT_REJECT_HEADER {
     SCHAT_BASE_HEADER bh;
-    SCHAT_DATA_HEADER nameHeader;
-    char data[1];
-} SCHAT_HELLO_HEADER, *PSCHAT_HELLO_HEADER;
+    UINT32 reason; // SCHAT_REJECT_XXX
+} SCHAT_REJECT_HEADER, *PSCHAT_REJECT_HEADER;
 #pragma pack()
 
 
 #pragma pack(1)
 typedef struct _SCHAT_MESSAGE_HEADER {
     SCHAT_BASE_HEADER bh;
-    char name[MAX_NAME_LN];
     UINT32 data_ln;
     char data[1];
 } SCHAT_MESSAGE_HEADER, *PSCHAT_MESSAGE_HEADER;
@@ -127,6 +127,9 @@ typedef struct _SCHAT_FILE_DATA_HEADER {
 #define SCHAT_ID_FIRST_CLIENT (2)
 #define SCHAT_ID_ALL (0xFFFFFFFF)
 
+#define MSG_TYPE_HELLO     (0x0001) // client -> host, first message
+#define MSG_TYPE_WELCOME   (0x0002) // host -> client, answer to HELLO, to: the client's id
+#define MSG_TYPE_REJECT    (0x0003) // host -> client, then the connection is closed
 #define MSG_TYPE_TEXT      (0x0010)
 #define MSG_TYPE_FILE_INFO (0x0020)
 #define MSG_TYPE_FT_STATUS (0x0021)
@@ -136,6 +139,8 @@ typedef struct _SCHAT_FILE_DATA_HEADER {
 #define MSG_FLAG_ACCEPT (0x2) // accept sth. 
 #define MSG_FLAG_CANCEL (0x4) // cancel sth.
 
+// reasons of a REJECT
+#define SCHAT_REJECT_PROTOCOL (1) // unexpected or malformed handshake
 
 
 /**
