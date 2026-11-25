@@ -62,10 +62,9 @@ int handleMessage(
     logger.logInfo(loggerId, 0, "handleMessage 0x%x:\n", bh->type);
 #endif
 
-    if ( dataSize < sizeof(SCHAT_BASE_HEADER) || dataSize < bh->size )
+    if ( dataSize < sizeof(SCHAT_BASE_HEADER) )
     {
-        logger.logInfo(loggerId, 0, "received corrupted message:\n");
-        PrintHexDump(dataSize, data);
+        logger.logError(loggerId, SCHAT_ERROR_CORRUPTED_DATA, "message too short: 0x%x bytes\n", dataSize);
         showInfoStatus("Corrupted data");
 
         *running = FALSE;
@@ -73,6 +72,7 @@ int handleMessage(
         goto clean;
     }
 
+    // before the size check, so a peer with another version is reported as such
     if ( bh->version != SCHAT_PROTOCOL_VERSION )
     {
         logger.logError(loggerId, bh->version, "unsupported protocol version\n");
@@ -80,6 +80,17 @@ int handleMessage(
 
         *running = FALSE;
         s = SCHAT_ERROR_VERSION;
+        goto clean;
+    }
+
+    if ( dataSize < bh->size )
+    {
+        logger.logError(loggerId, SCHAT_ERROR_CORRUPTED_DATA, "corrupted message: 0x%x bytes, type 0x%x, size 0x%x\n", dataSize, bh->type, bh->size);
+        PrintHexDump(dataSize, data);
+        showInfoStatus("Corrupted data");
+
+        *running = FALSE;
+        s = SCHAT_ERROR_CORRUPTED_DATA;
         goto clean;
     }
 
