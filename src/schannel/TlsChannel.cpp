@@ -7,6 +7,7 @@
 void TlsChannel_init(PTLS_CHANNEL Channel)
 {
     std::lock_guard<std::mutex> lock(Channel->SendMtx);
+    std::lock_guard<std::mutex> socketLock(Channel->SocketMtx);
 
     Channel->Socket = INVALID_SOCKET;
     ZeroMemory(&Channel->Context, sizeof(Channel->Context));
@@ -15,6 +16,7 @@ void TlsChannel_init(PTLS_CHANNEL Channel)
     Channel->SendBufferSize = 0;
     Channel->ReceiveBuffer = NULL;
     Channel->ReceiveBufferSize = 0;
+    Channel->IsSetUp = FALSE;
 }
 
 INT TlsChannel_setup(PTLS_CHANNEL Channel, BOOL NonBlocking)
@@ -55,6 +57,11 @@ INT TlsChannel_setup(PTLS_CHANNEL Channel, BOOL NonBlocking)
         }
     }
 
+    {
+        std::lock_guard<std::mutex> socketLock(Channel->SocketMtx);
+        Channel->IsSetUp = TRUE;
+    }
+
     return 0;
 }
 
@@ -86,15 +93,17 @@ INT TlsChannel_send(PTLS_CHANNEL Channel, PVOID Message, ULONG MessageSize)
 LONG TlsChannel_disconnect(PTLS_CHANNEL Channel, PCredHandle Creds, ULONG Type)
 {
     std::lock_guard<std::mutex> lock(Channel->SendMtx);
+    std::lock_guard<std::mutex> socketLock(Channel->SocketMtx);
 
     return Disconnect(&Channel->Socket, Creds, &Channel->Context, Type);
 }
 
 void TlsChannel_abort(PTLS_CHANNEL Channel, BOOL HandshakeOnly)
 {
-    std::lock_guard<std::mutex> lock(Channel->SendMtx);
+    // not SendMtx: never wait behind a send to a stalled peer
+    std::lock_guard<std::mutex> lock(Channel->SocketMtx);
 
-    if ( HandshakeOnly && Channel->SendBuffer != NULL )
+    if ( HandshakeOnly && Channel->IsSetUp )
         return;
 
     if ( Channel->Socket != INVALID_SOCKET )
@@ -104,6 +113,8 @@ void TlsChannel_abort(PTLS_CHANNEL Channel, BOOL HandshakeOnly)
 void TlsChannel_free(PTLS_CHANNEL Channel)
 {
     std::lock_guard<std::mutex> lock(Channel->SendMtx);
+    std::lock_guard<std::mutex> socketLock(Channel->SocketMtx);
+    Channel->IsSetUp = FALSE;
 
     if ( Channel->SendBuffer != NULL )
         HeapFree(GetProcessHeap(), 0, Channel->SendBuffer);

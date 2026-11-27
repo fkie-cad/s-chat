@@ -123,9 +123,9 @@ int handleMessage(
     if ( bh->type == MSG_TYPE_TEXT )
     {
         s = handleTextMessage(
+                data,
                 dataSize,
                 session
-                dataSize
             );
     }
     else if ( bh->type == MSG_TYPE_FT_STATUS )

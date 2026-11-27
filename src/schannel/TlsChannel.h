@@ -10,6 +10,8 @@
 /**
  * One TLS connection with its own context, stream sizes and buffers.
  * setup, send, disconnect, free and init are serialized by SendMtx.
+ * SocketMtx guards closing the socket and IsSetUp, so abort never waits for a send.
+ * Lock order: SendMtx, then SocketMtx.
  * Only one thread may receive on a channel.
  * Never ZeroMemory this struct (std::mutex), use TlsChannel_init.
  */
@@ -22,6 +24,8 @@ typedef struct _TLS_CHANNEL {
     PBYTE ReceiveBuffer = NULL;
     ULONG ReceiveBufferSize = 0;
     std::mutex SendMtx;
+    std::mutex SocketMtx;
+    BOOL IsSetUp = FALSE; // buffers allocated, handshake done
 } TLS_CHANNEL, *PTLS_CHANNEL;
 
 
