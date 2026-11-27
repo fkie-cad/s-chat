@@ -100,6 +100,20 @@ class StringUtil
         static
         bool getFormatedTime(char* buffer, size_t n, bool lineBreak=false, const char* prefix="", const char* postfix="");
 
+        /**
+         * Convert from the ANSI code page to UTF-8.
+         * Returns a malloc'ed, 0 terminated string, the caller frees it. NULL on error.
+         */
+        static
+        char* ansiToUtf8(const char* Ansi);
+
+        /**
+         * Convert from UTF-8 to the ANSI code page.
+         * Characters, the code page can't show, become Replacement.
+         * Returns a malloc'ed, 0 terminated string, the caller frees it. NULL on error.
+         */
+        static
+        char* utf8ToAnsi(const char* Utf8, char Replacement);
 };
 
 #endif

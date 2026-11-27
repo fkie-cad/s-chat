@@ -4,6 +4,7 @@
 #pragma warning( disable : 4244 )
 
 #include <string.h>
+#include <stdlib.h>
 
 #include <algorithm>
 #include <sstream>
@@ -157,4 +158,46 @@ bool StringUtil::getFormatedTime(char* buffer, size_t n, bool lineBreak, const c
     );
     buffer[n-1] = 0;
     return s != -1;
+}
+
+/**
+ * Convert between code pages via UTF-16.
+ * Replacement is used for characters, ToCp can't show (not for CP_UTF8).
+ */
+static char* convertCodePage(const char* In, UINT FromCp, UINT ToCp, char Replacement)
+{
+    char* out = NULL;
+    WCHAR* wide = NULL;
+    char replacement[2] = { Replacement, 0 };
+    // WideCharToMultiByte doesn't take a default char for UTF-8
+    LPCSTR defaultChar = ( ToCp == CP_UTF8 ) ? NULL : replacement;
+
+    int wideLn = MultiByteToWideChar(FromCp, 0, In, -1, NULL, 0);
+    if ( wideLn <= 0 )
+        return NULL;
+    wide = (WCHAR*)malloc(wideLn * sizeof(WCHAR));
+    if ( wide == NULL )
+        return NULL;
+    MultiByteToWideChar(FromCp, 0, In, -1, wide, wideLn);
+
+    int outLn = WideCharToMultiByte(ToCp, 0, wide, -1, NULL, 0, defaultChar, NULL);
+    if ( outLn > 0 )
+    {
+        out = (char*)malloc(outLn);
+        if ( out != NULL )
+            WideCharToMultiByte(ToCp, 0, wide, -1, out, outLn, defaultChar, NULL);
+    }
+
+    free(wide);
+    return out;
+}
+
+char* StringUtil::ansiToUtf8(const char* Ansi)
+{
+    return convertCodePage(Ansi, CP_ACP, CP_UTF8, 0);
+}
+
+char* StringUtil::utf8ToAnsi(const char* Utf8, char Replacement)
+{
+    return convertCodePage(Utf8, CP_UTF8, CP_ACP, Replacement);
 }

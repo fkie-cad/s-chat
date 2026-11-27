@@ -13,6 +13,7 @@
 #include "../dbg.h"
 #include "../schannel/TlsSock.h"
 #include "../files/Files.h"
+#include "../utils/StringUtil.h"
 #include "../gui/StringPool.h"
 
 
@@ -197,10 +198,15 @@ int handleTextMessage(
     if ( strlen(message->data)+1 >= (UINT32)-1 )
         return ERROR_INVALID_PARAMETER;
     message->data_ln = (uint32_t)strlen(message->data)+1;
+    // UTF-8 on the wire, ANSI in the GUI
+    char* text = StringUtil::utf8ToAnsi(message->data, '?');
+    if ( text == NULL )
+        return SCHAT_ERROR_NO_MEMORY;
 #ifdef DEBUG_PRINT_MESSAGE
-    logger.logInfo(loggerId, 0, "%s : %s\n", Session->Name, message->data);
+    logger.logInfo(loggerId, 0, "%s : %s\n", Session->Name, text);
 #endif
-    showMessages(Session->Name, message->data, FALSE);
+    showMessages(Session->Name, text, FALSE);
+    free(text);
 
     return s;
 }
@@ -698,8 +704,16 @@ static bool readHandshakeName(
       || message->name_ln > dataSize - offsetof(SCHAT_HELLO_HEADER, name) )
         return false;
 
-    memcpy(Session->Name, message->name, message->name_ln);
-    Session->Name[message->name_ln] = 0;
+    // UTF-8 on the wire, ANSI in the session
+    CHAR utf8[MAX_NAME_LN];
+    memcpy(utf8, message->name, message->name_ln);
+    utf8[message->name_ln] = 0;
+
+    char* name = StringUtil::utf8ToAnsi(utf8, '?');
+    if ( name == NULL )
+        return false;
+    strncpy_s(Session->Name, MAX_NAME_LN, name, _TRUNCATE);
+    free(name);
 
     return true;
 }
@@ -711,13 +725,22 @@ int sendHandshake(
 {
     UCHAR buffer[sizeof(SCHAT_HELLO_HEADER) + MAX_NAME_LN];
     PSCHAT_HELLO_HEADER message = (PSCHAT_HELLO_HEADER)buffer;
-    size_t nameLn = strnlen(EngineConfig.Nick, MAX_NAME_LN - 1);
+    // UTF-8 on the wire
+    char* name = StringUtil::ansiToUtf8(EngineConfig.Nick);
+    if ( name == NULL )
+        return SCHAT_ERROR_NO_MEMORY;
+
+    // cut to the field size, but not within a UTF-8 sequence
+    size_t nameLn = strnlen(name, MAX_NAME_LN - 1);
+    while ( nameLn > 0 && (name[nameLn] & 0xC0) == 0x80 )
+        nameLn--;
     UINT32 cbMessage = (UINT32)(sizeof(SCHAT_HELLO_HEADER) + nameLn);
 
     ZeroMemory(buffer, sizeof(buffer));
     initBaseHeader(&message->bh, Type, cbMessage, Session->LocalId, Session->PeerId);
     message->name_ln = (UINT32)nameLn;
-    memcpy(message->name, EngineConfig.Nick, nameLn);
+    memcpy(message->name, name, nameLn);
+    free(name);
 
     return TlsChannel_send(&Session->Channel, message, cbMessage);
 }

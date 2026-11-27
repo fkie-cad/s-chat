@@ -26,6 +26,7 @@
 #include "../schannel/TlsChannel.h"
 #include "../crypto/windows/HasherCNG.h"
 #include "../files/Files.h"
+#include "../utils/StringUtil.h"
 #include "filetransfer.h"
 #include "MessageHandler.h"
 #include "../gui/StringPool.h"
@@ -665,6 +666,7 @@ int client_sendMessage(
 )
 {
     int s = 0;
+    UNREFERENCED_PARAMETER(MsgLen); // Msg is 0 terminated
 
     //if ( !logInitialized )
     //    initLog(REL_NAME);
@@ -675,12 +677,22 @@ int client_sendMessage(
         logger.logError(loggerId, s, "ConnectSocket invalid\n");
         return s;
     }
-    //uint32_t max_data_size = Sizes.cbMaximumMessage - sizeof(MESSAGE_HEADER);
-    uint32_t cbMessage = sizeof(SCHAT_MESSAGE_HEADER) + MsgLen;
+    // the GUI's ANSI text goes UTF-8 on the wire
+    char* text = StringUtil::ansiToUtf8(Msg);
+    if ( text == NULL )
+    {
+        s = SCHAT_ERROR_NO_MEMORY;
+        logger.logError(loggerId, s, "converting message failed\n");
+        return s;
+    }
+    uint32_t textLn = (uint32_t)strlen(text);
+
+    uint32_t cbMessage = sizeof(SCHAT_MESSAGE_HEADER) + textLn;
     if ( cbMessage >= Peer.Channel.Sizes.cbMaximumMessage )
     {
         s = SCHAT_ERROR_MESSAGE_TOO_BIG;
         logger.logError(loggerId, s, "msg too big\n");
+        free(text);
         return s;
     }
     
@@ -689,18 +701,20 @@ int client_sendMessage(
     {
         s = SCHAT_ERROR_NO_MEMORY;
         logger.logError(loggerId, s, "malloc message failed\n");
+        free(text);
         return s;
     }
     ZeroMemory(message, sizeof(SCHAT_MESSAGE_HEADER));
     initBaseHeader(&message->bh, MSG_TYPE_TEXT, cbMessage, Peer.LocalId, Peer.PeerId);
-    memcpy(message->data, Msg, MsgLen);
-    message->data[MsgLen] = 0;
-    message->data_ln = MsgLen;
+    memcpy(message->data, text, textLn);
+    message->data[textLn] = 0;
+    message->data_ln = textLn;
+    free(text);
 
     // show message to myself
-    showMessages(EngineConfig.Nick, message->data, TRUE);
+    showMessages(EngineConfig.Nick, Msg, TRUE);
 #ifdef DEBUG_PRINT_MESSAGE
-    logger.logInfo(loggerId, 0, "you: %s\n", message->data);
+    logger.logInfo(loggerId, 0, "you: %s\n", Msg);
 #endif
 
     // send to recipient

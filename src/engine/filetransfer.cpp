@@ -9,6 +9,7 @@
 #include "../values.h"
 #include "../schannel/TlsSock.h"
 #include "../files/Files.h"
+#include "../utils/StringUtil.h"
 #include "MessageHandler.h"
 #include "../gui/StringPool.h"
 
@@ -75,25 +76,43 @@ void sendReceivedFileInfo(
     size_t base_name_ln = getBaseName(path, strlen(path), &base_name);
 
     size_t msgd_ln = 24+SHA256_STRING_BUFFER_LN + base_name_ln + (2*strlen(label));
-    size_t msgb_size = sizeof(SCHAT_MESSAGE_HEADER)+msgd_ln;
-    
-    PSCHAT_MESSAGE_HEADER message = (PSCHAT_MESSAGE_HEADER)malloc(msgb_size);
-    if ( message == NULL )
+    char* msgd = (char*)malloc(msgd_ln);
+    if ( msgd == NULL )
     {
         logger.logError(loggerId, SCHAT_ERROR_NO_MEMORY, "malloc message failed\n");
         return;
     }
-    ZeroMemory(message, msgb_size);
-    initBaseHeader(&message->bh, MSG_TYPE_TEXT, (uint32_t)msgb_size, Session->LocalId, Session->PeerId);
-    message->bh.flags = MSG_FLAG_STOP;
-    message->data_ln = (uint32_t)msgd_ln;
-    char* msgd = message->data;
     if ( success )
         sprintf_s(msgd, msgd_ln, "[%s]\r\nfile: %s\r\nhash: %s\r\n[\\%s]", label, base_name, sHash, label); 
     else
         sprintf_s(msgd, msgd_ln, "[%s]\r\nfile: %s\r\n[\\%s]", label, base_name, label); 
 
-    showMessages(name, message->data, self);
+    showMessages(name, msgd, self);
+
+    // UTF-8 on the wire
+    char* text = StringUtil::ansiToUtf8(msgd);
+    free(msgd);
+    if ( text == NULL )
+    {
+        logger.logError(loggerId, SCHAT_ERROR_NO_MEMORY, "converting message failed\n");
+        return;
+    }
+    size_t textLn = strlen(text);
+    size_t msgb_size = sizeof(SCHAT_MESSAGE_HEADER) + textLn;
+
+    PSCHAT_MESSAGE_HEADER message = (PSCHAT_MESSAGE_HEADER)malloc(msgb_size);
+    if ( message == NULL )
+    {
+        logger.logError(loggerId, SCHAT_ERROR_NO_MEMORY, "malloc message failed\n");
+        free(text);
+        return;
+    }
+    ZeroMemory(message, msgb_size);
+    initBaseHeader(&message->bh, MSG_TYPE_TEXT, (uint32_t)msgb_size, Session->LocalId, Session->PeerId);
+    message->bh.flags = MSG_FLAG_STOP;
+    message->data_ln = (uint32_t)textLn;
+    memcpy(message->data, text, textLn);
+    free(text);
 
     // showMessages(msg, TRUE);
     int n = TlsChannel_send(Channel, message, (ULONG)msgb_size);
