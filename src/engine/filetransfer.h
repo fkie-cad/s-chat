@@ -3,14 +3,10 @@
 
 
 #include <Windows.h>
-#include "../schannel/sec.h"
-
 #include <stdio.h>
 
-#include <mutex>
+#include "../values.h"
 
-#include "../schannel/connection.h"
-#include "../schannel/TlsChannel.h"
 // defined in PeerSession.h, which includes this header
 typedef struct _PEER_SESSION PEER_SESSION, *PPEER_SESSION;
 
@@ -18,110 +14,76 @@ typedef struct _PEER_SESSION PEER_SESSION, *PPEER_SESSION;
 #define FT_INFO_LABEL_RECEIVED "received"
 #define FT_INFO_LABEL_CANCELED "canceled"
 
-typedef struct _FILE_TRANSFER_DATA {
-    char name[MAX_NAME_LN];
-    FILE* file;
-    size_t size;
-    size_t written;
-    size_t path_ln;
-    char path[1];
-} FILE_TRANSFER_DATA, *PFILE_TRANSFER_DATA;
+// FT_TRANSFER.State
+#define FT_STATE_NONE    (0) // no transfer
+#define FT_STATE_OFFERED (1) // offer sent / received, waiting for the answer
+#define FT_STATE_RUNNING (2) // data is sent / received
+#define FT_STATE_ENDED   (3) // all data sent / received, waiting for the result / checking the hash
 
-typedef struct _FT_RECEIVE_THREAD_DATA {
-    PFILE_TRANSFER_DATA ftd;
-    const char* name;
-    PTLS_CHANNEL Channel;
-    PPEER_SESSION Session;
-    INT type;
-    BOOL* running;
-} FT_RECEIVE_THREAD_DATA, *PFT_RECEIVE_THREAD_DATA;
-
-typedef struct _FT_SEND_THREAD_DATA {
-    CHAR ip[MAX_IP_STR_LN];
-    CHAR port[MAX_PORT_STR_LN];
-    size_t file_size;
-    ADDRESS_FAMILY family;
-    size_t path_ln;
-    PPEER_SESSION Session;
-    char path[1];
-} FT_SEND_THREAD_DATA, *PFT_SEND_THREAD_DATA;
-
-#define FT_FLAG_ACTIVE  (0x1)
-#define FT_FLAG_RUNNING (0x2)
-#define FT_FLAG_CANCEL  (0x4)
-typedef struct _FT_OBJECTS {
-    HANDLE thread;
-    ULONG thread_id;
-    UINT32 flags;
-    BOOL running;
-} FT_OBJECTS, *PFT_OBJECTS,
-FT_SEND_OBJECTS, *PFT_SEND_OBJECTS,
-FT_RECV_OBJECTS, *PFT_RECV_OBJECTS;
+/**
+ * The (single) file transfer of a session, guarded by the session's FtMtx.
+ * Outgoing: we send. The id is set by the sender.
+ */
+typedef struct _FT_TRANSFER {
+    UINT32 Id;
+    UINT32 State; // FT_STATE_XXX
+    BOOL Outgoing;
+    UINT64 Size;
+    UINT64 Done; // receiving: bytes written
+    UINT8 Sha256[SHA256_BYTES_LN]; // sending: hash of the file, sent with FT_END
+    CHAR Path[MAX_PATH]; // sending: source, receiving: target
+    CHAR Name[MAX_PATH]; // file name for the info lines
+    FILE* File; // receiving: the target, while RUNNING
+    HANDLE Thread; // sending: the send thread, joined by the next transfer or the teardown
+    BOOL Cancel; // sending: stops the send thread before its next block
+} FT_TRANSFER, *PFT_TRANSFER;
 
 
-#include "../utils/Logger.h"
 
-extern CredHandle hClientCreds;
-extern CredHandle hServerCreds;
-
-extern SOCKET ListenSocket;
-
-
-void initFTObject(
-    _Out_ PFT_OBJECTS obj
-);
-
-void showSentFileInfo(
-    _In_ const char* label,
-    _In_opt_ uint8_t* sha256,
-    _In_ size_t size,
-    _In_ const char* base_name,
-    _In_ size_t base_name_ln,
-    _In_ const char* name,
-    _In_ bool self
-);
-
-void sendReceivedFileInfo(
-    _In_ bool success,
-    _In_ const char* path, 
-    _In_ const char* label,
-    _In_ const char* name,
-    _In_ bool self,
-    _In_ PTLS_CHANNEL Channel,
-    _In_ PPEER_SESSION Session
-);
-
-int sendAcceptedFileInfo(
-    _In_ bool accepted,
-    _In_ const char* name,
-    _In_ const char* path,
-    _In_ size_t path_ln,
-    _In_ PTLS_CHANNEL Channel,
-    _In_ PPEER_SESSION Session
-);
-
-int saveFile(
-    _In_ FILE* File, 
-    _In_ size_t* FileWritten,
-    _In_ uint8_t* buffer, 
-    _In_ size_t buffer_ln
+void FileTransfer_init(
+    _Inout_ PPEER_SESSION Session
 );
 
 /**
- * FT receive data thread
- * Accept or connect socket and receive the data.
+ * Offer a file to the peer. GUI thread.
  */
-ULONG WINAPI recvFTDataThread(
-    LPVOID lpParam
+int FileTransfer_offer(
+    _Inout_ PPEER_SESSION Session,
+    _In_ const char* Path
 );
 
 /**
- * Disconnect ft connection initiated by the receiving socket
+ * The user's answer to an offer of the peer. GUI thread.
+ * An answer to an offer, that was canceled meanwhile, is ignored.
  */
-int disconnectFTRecvSocket(
-    _Inout_ PTLS_CHANNEL Channel,
-    _In_ PCredHandle Creds,
-    _In_ INT type
+int FileTransfer_answer(
+    _Inout_ PPEER_SESSION Session,
+    _In_ UINT32 Id,
+    _In_ BOOL Accept
+);
+
+/**
+ * Cancel the transfer and tell the peer. Doesn't wait for the send thread.
+ */
+int FileTransfer_cancel(
+    _Inout_ PPEER_SESSION Session
+);
+
+/**
+ * Handle an FT_XXX message. Receive thread.
+ */
+int FileTransfer_handleMessage(
+    _Inout_ PPEER_SESSION Session,
+    _In_ PVOID Data,
+    _In_ ULONG DataSize
+);
+
+/**
+ * The connection ends: cancel the transfer without a message, join the send thread.
+ * Connection thread, before the channel is disconnected.
+ */
+void FileTransfer_teardown(
+    _Inout_ PPEER_SESSION Session
 );
 
 #endif

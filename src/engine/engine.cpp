@@ -64,25 +64,13 @@ static BOOL StopRequested = FALSE;
 int handleConnection(char* msg, uint32_t msg_len);
 int sendMessages(char* buffer, uint32_t size);
 
-ULONG WINAPI sendDataThread(
-    LPVOID lpParam
-);
-int cleanFtSendConnection(
-    PPEER_SESSION Session,
-    int Type
-);
-
 void initObjects();
-void initFTObject(
-    _Out_ PFT_OBJECTS obj
-);
 
 
 
 static void initPeerSession(PPEER_SESSION Session)
 {
     TlsChannel_init(&Session->Channel);
-    TlsChannel_init(&Session->FtSendChannel);
     ZeroMemory(Session->Ip, sizeof(Session->Ip));
     ZeroMemory(Session->Port, sizeof(Session->Port));
     Session->Family = AF_UNSPEC;
@@ -92,8 +80,7 @@ static void initPeerSession(PPEER_SESSION Session)
     Session->PeerId = SCHAT_ID_NONE;
     Session->State = SESSION_STATE_HANDSHAKE;
     Session->Receiving = FALSE;
-    initFTObject(&Session->FtSend);
-    initFTObject(&Session->FtRecv);
+    FileTransfer_init(Session);
 }
 
 void initObjects()
@@ -478,7 +465,8 @@ int handleConnection(
     }
 
 clean:
-    client_cancelFileTransfer();
+    // the client is gone: end its file transfer, join the send thread
+    FileTransfer_teardown(&Peer);
 
     s = TlsChannel_disconnect(&Peer.Channel, &hServerCreds, ENGINE_TYPE_SERVER);
 
@@ -731,596 +719,29 @@ int client_sendMessage(
 
 int client_sendFile(
     char* Path, 
-    uint32_t PathLen,
-    char* Ip, 
-    char* Port,
-    ADDRESS_FAMILY Family
+    uint32_t PathLen
 )
 {
-    HANDLE previousThread = NULL;
-
-    // Currently not supporting sending and receiving files at once.
-    // Would be possible though with layout changes in gui.
-
-    Peer.FtMtx.lock();
-    if ( Peer.FtSend.flags&FT_FLAG_ACTIVE || Peer.FtRecv.flags&FT_FLAG_ACTIVE )
-    {
-        Peer.FtMtx.unlock();
-        return SCHAT_ERROR_MAX_FT;
-    }
-    // the previous send thread has cleared FT_FLAG_ACTIVE and is about to return
-    previousThread = Peer.FtSend.thread;
-    initFTObject(&Peer.FtSend);
-    Peer.FtSend.flags |= FT_FLAG_ACTIVE;
-    Peer.FtMtx.unlock();
-    
-    if ( previousThread != NULL )
-    {
-        WaitForSingleObject(previousThread, INFINITE);
-        CloseHandle(previousThread);
-    }
-
-    uint32_t cbMessage = 0;
-    int s = 0;
-    PSCHAT_FILE_INFO_HEADER message = NULL;
-    size_t file_size;
-    CHAR full_path[MAX_PATH];
-    CHAR* base_name = NULL;
-    ULONG full_path_ln;
-    ULONG base_name_ln;
-    uint8_t hash[SHA256_BYTES_LN];
-    UCHAR infoBuffer[sizeof(SCHAT_FILE_INFO_HEADER) + MAX_PATH];
-
-    //
-    // check status
+    UNREFERENCED_PARAMETER(PathLen); // Path is 0 terminated
 
     if ( Peer.State != SESSION_STATE_READY || Peer.Channel.Socket == INVALID_SOCKET )
     {
-        s = SCHAT_ERROR_INVALID_SOCKET;
-        logger.logError(loggerId, s, "ConnectSocket invalid\n");
-        goto clean;
-    }
-    
-    //
-    // fill header
-    if ( sizeof(SCHAT_FILE_INFO_HEADER) + PathLen >= Peer.Channel.Sizes.cbMaximumMessage )
-    {
-        s = SCHAT_ERROR_PATH_TOO_LONG;
-        logger.logError(loggerId, s, "File path too long\n");
-        goto clean;
+        logger.logError(loggerId, SCHAT_ERROR_INVALID_SOCKET, "ConnectSocket invalid\n");
+        return SCHAT_ERROR_INVALID_SOCKET;
     }
 
-    if ( !fileExists(Path) )
-    {
-        s = SCHAT_ERROR_FILE_NOT_FOUND;
-        logger.logError(loggerId, s, "file not found!\n");
-        goto clean;
-    }
-
-    file_size = 0;
-    s = getFileSize(Path, &file_size);
-    if ( s != 0 || file_size == 0 )
-    {
-        s = SCHAT_ERROR_FILE_SIZE;
-        logger.logError(loggerId, s, "getFileSize failed or returned 0\n");
-        goto clean;
-    }
-    
-    full_path_ln = GetFullPathNameA(Path, MAX_PATH, full_path, &base_name);
-    if ( full_path_ln == 0 || full_path_ln >= MAX_PATH )
-    {
-        logger.logError(loggerId, GetLastError(), "GetFullPathName failed!\n");
-        s = SCHAT_ERROR_FILE_NOT_FOUND;
-        goto clean;
-    }
-    if ( base_name == NULL || base_name[0] == 0 )
-    {
-        s = SCHAT_ERROR_FILE_NOT_FOUND;
-        logger.logError(loggerId, s, "file_name too short!\n");
-        goto clean;
-    }
-    base_name_ln = (ULONG)strlen(base_name);
-
-    s = sha256File(full_path, hash, SHA256_BYTES_LN);
-    if ( s != 0 )
-    {
-        logger.logError(loggerId, s, "Calculating hash failed!\n");
-        s = SCHAT_ERROR_CALCULATE_HASH;
-        goto clean;
-    }
-    
-
-    //
-    // send info header to the other side
-    // TODO: move after the call to connect/create a ft socket
-    
-    message = (PSCHAT_FILE_INFO_HEADER)infoBuffer;
-    ZeroMemory(message, sizeof(SCHAT_FILE_INFO_HEADER));
-    cbMessage = sizeof(SCHAT_FILE_INFO_HEADER) + base_name_ln;
-    initBaseHeader(&message->bh, MSG_TYPE_FILE_INFO, cbMessage, Peer.LocalId, Peer.PeerId);
-    if ( Peer.FtSend.flags&FT_FLAG_CANCEL )
-        message->bh.flags = MSG_FLAG_STOP;
-    strcpy_s(message->name, MAX_NAME_LN, EngineConfig.Nick);
-    message->name[MAX_NAME_LN-1] = 0;
-    message->file_size = file_size;
-    memcpy(message->sha256, hash, SHA256_BYTES_LN);
-    message->base_name_ln = base_name_ln;
-    memcpy(message->base_name, base_name, base_name_ln); // strcpy_s aborts due to wrong checks
-    message->base_name[base_name_ln] = 0;
-
-#ifdef DEBUG_PRINT
-    logger.logInfo(loggerId, 0, "sending\nfile_size: 0x%llx\nbase_name: %s (0x%x)\n", message->file_size, message->base_name, message->base_name_ln);
-    logger.logInfo(loggerId, 0, "hash: ");
-    printBytes(message->sha256, SHA256_BYTES_LN, 0, "");
-#endif
-
-    s = TlsChannel_send(&Peer.Channel, message, cbMessage);
-    if ( s != 0 )
-    {
-        logger.logError(loggerId, s, "error sending data\n");
-        goto clean;
-    }
-    
-    // show accepted file to send in chat
-    showSentFileInfo(
-        FT_INFO_LABEL_SENDING,
-        hash,
-        file_size,
-        base_name,
-        base_name_ln,
-        EngineConfig.Nick,
-        true
-    );
-
-
-    //
-    // create thread to connect/accept new socket and send the file 
-
-    if ( Peer.FtSend.thread_id == 0 )
-    {
-        size_t tp_s = sizeof(FT_SEND_THREAD_DATA)+full_path_ln;
-        PFT_SEND_THREAD_DATA tp = (PFT_SEND_THREAD_DATA)malloc(tp_s);
-        if ( tp == NULL )
-        {
-            s = SCHAT_ERROR_NO_MEMORY;
-            logger.logError(loggerId, s, "malloc DATA_THREAD_PARAMS failed!\n");
-            goto clean;
-        }
-        tp->file_size = file_size;
-        //strcpy_s(tp->path, len, path);
-        strcpy_s(tp->ip, MAX_IP_STR_LN, Ip);
-        strcpy_s(tp->port, MAX_PORT_STR_LN, Port);
-        tp->family = Peer.Family;
-        tp->Session = &Peer;
-        memcpy(tp->path, full_path, full_path_ln);
-        tp->path[full_path_ln] = 0;
-        tp->path_ln = full_path_ln;
-
-        Peer.FtSend.thread = CreateThread(
-                                NULL,      // default security attributes
-                                0,         // use default stack size  
-                                sendDataThread,    // thread function name
-                                tp,     // argument to thread function 
-                                CREATE_SUSPENDED,        // use default creation flags 
-                                &Peer.FtSend.thread_id    // returns the thread identifier 
-                            );
-        if ( Peer.FtSend.thread == NULL )
-        {
-            free(tp);
-            tp = NULL;
-
-            s = GetLastError();
-            logger.logError(loggerId, s, "CreateThread ft receive failed\n");
-            goto clean;
-        }
-
-        Peer.FtSend.flags |= FT_FLAG_RUNNING;
-        ResumeThread(Peer.FtSend.thread);
-        //CloseHandle(Peer.FtSend.thread);
-        //Peer.FtSend.thread = NULL;
-    }
-
-clean:
-    if ( s != 0 )
-    {
-        Peer.FtMtx.lock();
-        Peer.FtSend.flags = 0;
-        Peer.FtMtx.unlock();
-    };
-
-    return s;
-}
-
-// TODO: move to filetransfer.cpp
-// This is done in a new thread with ft sockets to don't block sender until receiver answers
-ULONG WINAPI sendDataThread(LPVOID Param)
-{
-    PFT_SEND_THREAD_DATA tp = (PFT_SEND_THREAD_DATA)(Param);
-    PPEER_SESSION session = tp->Session;
-    int s = 0;
-    size_t i;
-    size_t offset;
-    size_t bRead = 0;
-    
-    ULONG cbMessage;
-    PSCHAT_FILE_DATA_HEADER message = NULL;
-    uint8_t* buffer = NULL;
-    ULONG buffer_size = 0;
-
-    ULONG block_size;
-    size_t nParts;
-    size_t rest;
-
-    FILE* file = NULL;
-
-    bool cancel_loop = false;
-    BOOL running = true;
-
-    uint8_t other_ft_cert_hash[CERT_HASH_BYTES_LN];
-    
-    SOCKADDR_STORAGE raddr;
-    socklen_t raddr_ln;
-    PBYTE handshakeBuffer = NULL;
-
-    PCredHandle cCreds = NULL;
-    PCredHandle sCreds = NULL;
-
-    if ( engine_type == ENGINE_TYPE_CLIENT )
-    {
-        cCreds = &hClientCreds;
-        sCreds = &hServerCreds;
-    }
-    else
-    {
-        cCreds = &hServerCreds;
-        sCreds = &hClientCreds;
-    }
-    
-    // stream sizes are not known before the handshake
-    handshakeBuffer = (PBYTE)HeapAlloc(GetProcessHeap(), 0, IO_BUFFER_SIZE);
-    if ( handshakeBuffer == NULL )
-    {
-        s = SCHAT_ERROR_NO_MEMORY;
-        logger.logError(loggerId, s, "allocate handshake buffer failed!\n");
-        goto clean;
-    }
-
-
-    // A client sending a file will connect a new socket to the accepting server.
-    // The accept is triggerd by the receiving FILE_INFO_HEADER.
-    // The connect may appear befor the accept though.
-    if ( engine_type == ENGINE_TYPE_CLIENT )
-    {
-        s = connectTLSSocket(
-                tp->ip, 
-                tp->port, 
-                tp->family, 
-                &session->FtSendChannel.Socket, 
-                &session->FtSendChannel.Context, 
-                &hClientCreds,
-                other_ft_cert_hash
-            );
-        if ( s != 0 )
-        {
-            goto clean;
-        }
-        logger.logInfo(loggerId, 0, "FT Connected\n");
-    }
-    // A server will (blocking) accept a new connection by the client.
-    // The client connect is triggered by receiving the FILE_INFO_HEADER.
-    else if ( engine_type == ENGINE_TYPE_SERVER )
-    {
-        s = acceptTLSSocket(
-                ListenSocket, 
-                &session->FtSendChannel.Socket, 
-                &session->FtSendChannel.Context, 
-                &hServerCreds, 
-                handshakeBuffer, 
-                IO_BUFFER_SIZE,
-                other_ft_cert_hash,
-                &raddr,
-                &raddr_ln
-            );
-        if ( s != 0 )
-            goto clean;
-
-        logger.logInfo(loggerId, 0, "FT accepted\n");
-    }
-    else
-    { 
-        s = SCHAT_ERROR_UNKNOWN_ENGINE;
-        logger.logError(loggerId, s, "SCHAT_ERROR_UNKNOWN_ENGINE\n");
-        goto clean;
-    }
-
-    // compare ft certificate hash to main connection certificate
-    if ( memcmp(session->CertHash, other_ft_cert_hash, CERT_HASH_BYTES_LN) != 0 )
-    {
-        s = SCHAT_ERROR_FT_CERT_MISSMATCH;
-        logger.logError(loggerId, s, "SCHAT_ERROR_FT_CERT_MISSMATCH\n");
-        goto clean;
-    }
-    
-    s = TlsChannel_setup(&session->FtSendChannel, FALSE);
-    if ( s != 0 )
-        goto clean;
-
-    // message buffer for the data blocks, encrypted by TlsChannel_send
-    buffer_size = session->FtSendChannel.Sizes.cbMaximumMessage;
-    buffer = (uint8_t*)HeapAlloc(GetProcessHeap(), 0, buffer_size);
-    if ( buffer == NULL )
-    {
-        s = SCHAT_ERROR_NO_MEMORY;
-        logger.logError(loggerId, s, "allocate send file buffer failed!\n");
-        goto clean;
-    }
-    // send file info not until here
-    // ...
-
-
-    //
-    // wait for accepting answer
-
-    s = receiveSChannelData(
-            session->FtSendChannel.Socket,
-            sCreds,
-            cCreds,
-            &session->FtSendChannel.Context,
-            session,
-            session->FtSendChannel.ReceiveBuffer, 
-            session->FtSendChannel.ReceiveBufferSize,
-            engine_type,
-            &running
-        );
-    if ( s != 0 )
-    {
-        logger.logError(loggerId, s, "receving ft accept answer\n");
-        //s = SCHAT_ERROR_FT_NOT_ACCEPTED;
-        goto clean;
-    }
-
-
-    //
-    // Then the data is sent over the new (accepted or connected) FtSendChannel.Socket
-    // If sending is canceled, a 0 data package is sent and the canceled answer is awaited
-    //
-    togglePBar(true);
-    toggleFileBtn(FILE_TRANSFER_STATUS::ACTIVE);
-
-    errno = 0;
-    file = fopen(tp->path, "rb");
-    s = errno;
-    if ( s != 0 )
-    {
-        logger.logError(loggerId, s, "file open failed!\n");
-        s = SCHAT_ERROR_SENDING_DATA;
-        goto clean;
-    }
-    
-    session->FtMtx.lock();
-    session->FtSend.running = true;
-    session->FtMtx.unlock();
-
-    block_size = session->FtSendChannel.Sizes.cbMaximumMessage - sizeof(SCHAT_BASE_HEADER);
-    nParts = tp->file_size / block_size;
-    rest = tp->file_size % block_size;
-    cbMessage = session->FtSendChannel.Sizes.cbMaximumMessage;
-    offset = 0;
-
-    logger.logInfo(loggerId, 0, "nParts: 0x%zx\n", nParts);
-    logger.logInfo(loggerId, 0, "block_size: 0x%x\n", block_size);
-    logger.logInfo(loggerId, 0, "rest: 0x%zx\n", rest);
-
-    for ( i = 0; i < nParts; i++ )
-    {
-        message = (PSCHAT_FILE_DATA_HEADER)buffer;
-        ZeroMemory(message, sizeof(SCHAT_FILE_DATA_HEADER));
-        if ( session->FtSend.flags&FT_FLAG_CANCEL
-            || !session->FtSend.running )
-        {
-            message->bh.flags = MSG_FLAG_STOP;
-            block_size = 0;
-            cancel_loop = true;
-            cbMessage = (ULONG)(sizeof(SCHAT_BASE_HEADER));
-        }
-        else
-        {
-            fseek(file, offset, SEEK_SET);
-            errno = 0;
-            bRead = fread(message->data, 1, block_size, file);
-            s = errno;
-            if ( bRead != block_size || s != 0 )
-            {
-                logger.logError(loggerId, s, "reading data\n");
-                s = SCHAT_ERROR_SENDING_DATA;
-                goto clean;
-            }
-        }
-        initBaseHeader(&message->bh, MSG_TYPE_FILE_DATA, cbMessage, session->LocalId, session->PeerId);
-
-        offset += block_size;
-
-        showProgress(offset, tp->file_size);
-
-        s = TlsChannel_send(&session->FtSendChannel, message, (ULONG)message->bh.size);
-        if ( s != 0 )
-        {
-            logger.logError(loggerId, s, "sending data\n");
-            s = SCHAT_ERROR_SENDING_DATA;
-            goto clean;
-        }
-
-        if ( cancel_loop )
-            goto sending_finished;
-    }
-
-    if ( rest != 0 )
-    {
-        message = (PSCHAT_FILE_DATA_HEADER)buffer;
-        ZeroMemory(message, sizeof(SCHAT_FILE_DATA_HEADER));
-        if ( session->FtSend.flags&FT_FLAG_CANCEL )
-        {
-            message->bh.flags = MSG_FLAG_STOP;
-            rest = 0;
-            cancel_loop = true;
-        }
-        else
-        {
-            fseek(file, offset, SEEK_SET);
-            errno = 0;
-            bRead = fread(message->data, 1, rest, file);
-            s = errno;
-            if ( bRead != rest || s != 0 )
-            {
-                logger.logError(loggerId, s, "reading data\n");
-                s = SCHAT_ERROR_SENDING_DATA;
-                goto clean;
-            }
-        }
-
-        cbMessage = (ULONG)(sizeof(SCHAT_BASE_HEADER) + rest);
-        initBaseHeader(&message->bh, MSG_TYPE_FILE_DATA, cbMessage, session->LocalId, session->PeerId);
-        
-        offset += rest;
-
-        showProgress(offset, tp->file_size);
-
-        s = TlsChannel_send(&session->FtSendChannel, message, (ULONG)message->bh.size);
-        if ( s != 0 )
-        {
-            logger.logError(loggerId, s, "sending data\n");
-            s = SCHAT_ERROR_SENDING_DATA;
-            goto clean;
-        }
-
-        if ( cancel_loop )
-            goto sending_finished;
-    }
-
-sending_finished:
-    // All data is sent or canceled.
-
-    // Show canceld message, if so
-    if ( cancel_loop )
-    {
-        logger.logInfo(loggerId, 0, "FT Data canceled\n");
-    }
-
-    // wait for a finished reply before cleaning the connection and exiting the thread
-    // If not waited, cancel finishes quicker but other side receives corrupted data.
-    logger.logInfo(loggerId, 0, "FT Data sent, waiting for reply\n");
-    // reset to running, if canceled
-    session->FtMtx.lock();
-    session->FtSend.running = true;
-    session->FtMtx.unlock();
-
-    s = receiveSChannelData(
-            session->FtSendChannel.Socket,
-            sCreds,
-            cCreds,
-            &session->FtSendChannel.Context,
-            session,
-            session->FtSendChannel.ReceiveBuffer,
-            session->FtSendChannel.ReceiveBufferSize,
-            engine_type,
-            &session->FtSend.running
-        );
-    if ( s != 0 )
-    {
-        if ( s != SEC_I_CONTEXT_EXPIRED )
-        {
-            logger.logError(loggerId, s, "receving ft finished answer\n");
-            s = SCHAT_ERROR_RECEIVE_MESSAGES;
-            goto clean;
-        }
-    }
-    logger.logInfo(loggerId, 0, "FT Data received reply\n");
-
-clean:
-    if ( s == SCHAT_ERROR_SENDING_DATA )
-    {
-        const char* base_name = NULL;
-        size_t base_name_ln = getBaseName(tp->path, tp->path_ln, &base_name);
-        showSentFileInfo(
-            FT_INFO_LABEL_CANCELED,
-            NULL,
-            tp->file_size,
-            base_name,
-            base_name_ln,
-            session->Name,
-            false
-        );
-        s = StringCchPrintfA((char*)buffer, buffer_size, "Filetransfer Error: 0x%x", s);
-        showInfoStatus((char*)buffer);
-    }
-    else if ( s == SCHAT_ERROR_FT_NOT_ACCEPTED )
-    {
-        showInfoStatus(SC_IS_FT_REJECTED);
-    }
-    else if ( cancel_loop || (s != 0 && s != SEC_I_CONTEXT_EXPIRED) )
-    {
-        showInfoStatus(SC_IS_FT_CANCELED);
-    }
-    else
-    {
-        showInfoStatus(SC_IS_FT_FINISHED);
-    }
-
-    togglePBar(false);
-    toggleFileBtn(FILE_TRANSFER_STATUS::STOPPED);
-
-    if ( file != NULL )
-        fclose(file);
-    if ( tp != NULL )
-        free(tp);
-    if ( buffer != NULL )
-        HeapFree(GetProcessHeap(), 0, buffer);
-    if ( handshakeBuffer != NULL )
-        HeapFree(GetProcessHeap(), 0, handshakeBuffer);
-    cleanFtSendConnection(session, engine_type);
-    session->FtMtx.lock();
-    // clears FT_FLAG_ACTIVE => next transfer allowed, 
-    // the thread handle is joined by the next one or the teardown
-    session->FtSend.flags = 0;
-    session->FtSend.running = false;
-    session->FtMtx.unlock();
-
-    return 0;
-}
-
-int cleanFtSendConnection(
-    PPEER_SESSION Session,
-    int Type
-)
-{
-    int s = 0;
-    PCredHandle creds = ( Type == ENGINE_TYPE_CLIENT ) ? &hClientCreds : &hServerCreds;
-
-    logger.logInfo(loggerId, 0, "cleanFtSendConnection()\n");
-    s = TlsChannel_disconnect(&Session->FtSendChannel, creds, Type);
-    if ( s != 0 )
-        logger.logError(loggerId, s, "disconnecting ft from server failed.\n");
-    else
-        logger.logInfo(loggerId, 0, "Disconnected ft connection successfully.\n");
-    
-    TlsChannel_free(&Session->FtSendChannel);
-
-    return s;
+    return FileTransfer_offer(&Peer, Path);
 }
 
 int client_cancelFileTransfer()
 {
-    // unblock accept / connect
-    // ???
-    
-    Peer.FtMtx.lock();
-    Peer.FtSend.flags |= FT_FLAG_CANCEL;
-    Peer.FtMtx.unlock();
+    return FileTransfer_cancel(&Peer);
+}
 
-    requestFileReceiveCancel(&Peer);
-    
-    return 0;
-};
+int client_answerFileOffer(UINT32 Id, BOOL Accept)
+{
+    return FileTransfer_answer(&Peer, Id, Accept);
+}
 
 /**
  * Close the listen socket exactly once, unblocks a waiting accept.
@@ -1351,30 +772,6 @@ void client_requestStop()
     // unblock what doesn't poll a stop flag
     closeListenSocket();
     TlsChannel_abort(&Peer.Channel, TRUE);
-    TlsChannel_abort(&Peer.FtSendChannel, FALSE);
-    client_cancelFileTransfer();
-}
-
-/**
- * Teardown: cancel and join the ft send thread.
- */
-static void stopFtSendThread(PPEER_SESSION Session)
-{
-    HANDLE t = NULL;
-
-    Session->FtMtx.lock();
-    Session->FtSend.flags |= FT_FLAG_CANCEL;
-    Session->FtSend.running = FALSE;
-    t = Session->FtSend.thread;
-    Session->FtSend.thread = NULL;
-    Session->FtSend.thread_id = 0;
-    Session->FtMtx.unlock();
-
-    if ( t != NULL )
-    {
-        WaitForSingleObject(t, INFINITE);
-        CloseHandle(t);
-    }
 }
 
 int cleanClient()
@@ -1386,8 +783,7 @@ int cleanClient()
 
     if ( wsaStarted )
     {
-        cancelFileReceive(&Peer);
-        stopFtSendThread(&Peer);
+        FileTransfer_teardown(&Peer);
 
         PCredHandle creds = (engine_type == ENGINE_TYPE_CLIENT) ? &hClientCreds : &hServerCreds;
         s = TlsChannel_disconnect(&Peer.Channel, creds, engine_type);

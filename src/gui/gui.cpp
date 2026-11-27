@@ -99,7 +99,7 @@ static LRESULT CancelFileTransfer();
 static VOID onChangeIcon(CONNECTION_STATUS status);
 static VOID onToggleFileBtn(FILE_TRANSFER_STATUS state);
 static LRESULT onConnectionEnded(HWND hWnd, ULONG Generation);
-static VOID onFileAcceptRequest(PFT_ACCEPT_REQUEST Request);
+static VOID onFileOffer(PFT_OFFER_PROMPT Prompt);
 
 // Global Variables:
 HWND MainWindow;
@@ -140,7 +140,7 @@ static HANDLE ConnectionThread = NULL;
 static BOOL ConnectionIsServer = FALSE;
 // destroy the window, when the connection has stopped
 static BOOL CloseAfterStop = FALSE;
-// the open file accept dialog, see onFileAcceptRequest
+// the open file accept dialog, see onFileOffer
 static HWND AcceptDialogWnd = NULL;
 
 typedef struct _CONNECTION_THREAD_PARAMS {
@@ -798,7 +798,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
             break;
 
         case WM_APP_FT_ACCEPT:
-            onFileAcceptRequest((PFT_ACCEPT_REQUEST)lParam);
+            onFileOffer((PFT_OFFER_PROMPT)lParam);
             break;
 
         case WM_APP_FT_ACCEPT_CLOSE:
@@ -1505,7 +1505,7 @@ LRESULT sendFile(PCHAR msg, ULONG msg_len)
         return -1;
     }
 
-    r = client_sendFile(path, path_len, ConnectionData.ip, ConnectionData.port, ConnectionData.family);
+    r = client_sendFile(path, path_len);
     if ( (ULONG)r == SCHAT_ERROR_INVALID_SOCKET )
     {
         sprintf_s(err_msg, ERROR_MESSAGE_SIZE, SC_ES_CONNECTED);
@@ -1692,31 +1692,26 @@ LRESULT onConnectionEnded(HWND hWnd, ULONG Generation)
 }
 
 /**
- * The ft receive thread asks, whether to accept a file (WM_APP_FT_ACCEPT).
- * A stop closes the modal dialog with WM_APP_FT_ACCEPT_CLOSE.
+ * The peer offers a file (WM_APP_FT_ACCEPT), the answer goes to the engine.
+ * A cancel of the peer closes the modal dialog with WM_APP_FT_ACCEPT_CLOSE.
  */
-VOID onFileAcceptRequest(PFT_ACCEPT_REQUEST Request)
+VOID onFileOffer(PFT_OFFER_PROMPT Prompt)
 {
-    INT answer = IDNO;
+    INT answer;
 
-    // not stopped before the dialog could open
-    if ( Request->Answer == 0 )
-    {
-        MessageBeep(MB_ICONEXCLAMATION);
-        answer = (INT)DialogBoxParamA(
-                    MainInstance, 
-                    MAKEINTRESOURCEA(IDD_ACCEPT_FT_DLG), 
-                    MainWindow, 
-                    FTAcceptDialog, 
-                    (LPARAM)Request->Text
-                );
-        AcceptDialogWnd = NULL;
-        if ( answer <= 0 )
-            answer = IDNO;
-    }
+    MessageBeep(MB_ICONEXCLAMATION);
+    answer = (INT)DialogBoxParamA(
+                MainInstance, 
+                MAKEINTRESOURCEA(IDD_ACCEPT_FT_DLG), 
+                MainWindow, 
+                FTAcceptDialog, 
+                (LPARAM)Prompt->Text
+            );
+    AcceptDialogWnd = NULL;
 
-    answerFileAcceptRequest(Request, answer);
-    releaseFileAcceptRequest(Request);
+    // the engine ignores an answer to an offer, that was canceled meanwhile
+    client_answerFileOffer(Prompt->Id, answer == IDYES);
+    free(Prompt);
 }
 
 LRESULT onSelectFile(HWND hWnd, DWORD flags, HWND output, PCZZSTR prefix)

@@ -22,7 +22,6 @@
  */
 typedef struct _PEER_SESSION {
     TLS_CHANNEL Channel;
-    TLS_CHANNEL FtSendChannel;
 
     CHAR Ip[MAX_IP_STR_LN] = {0};
     CHAR Port[MAX_PORT_STR_LN] = {0};
@@ -38,12 +37,8 @@ typedef struct _PEER_SESSION {
     BOOL Receiving = FALSE;
     
     std::mutex FtMtx;
-    FT_SEND_OBJECTS FtSend = {0};
-    FT_RECV_OBJECTS FtRecv = {0};
-    PFILE_TRANSFER_DATA FtRecvFile = NULL;
-    PFT_RECEIVE_THREAD_DATA FtRecvThreadData = NULL;
-    // pending accept dialog of the ft receive thread, see requestFileReceiveCancel
-    PFT_ACCEPT_REQUEST FtRecvAcceptRequest = NULL;
+    FT_TRANSFER Ft = {0};
+    UINT32 FtNextId = 0; // id of the last own offer, guarded by FtMtx
 } PEER_SESSION, *PPEER_SESSION;
 
 #endif

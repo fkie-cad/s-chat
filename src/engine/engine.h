@@ -57,17 +57,21 @@ int client_sendMessage(
 
 int client_sendFile(
     char* path, 
-    uint32_t len,
-    char* ip, 
-    char* port,
-    ADDRESS_FAMILY family
+    uint32_t len
 );
 
 /**
- * Cancel the file transfers. 
- * Never blocks, the ft threads clean up when they end.
+ * Cancel the file transfer and tell the peer.
  */
 int client_cancelFileTransfer();
+
+/**
+ * The user's answer to a file offer of the peer.
+ */
+int client_answerFileOffer(
+    UINT32 Id,
+    BOOL Accept
+);
 
 int receiveMessages(
     char* msg, 
