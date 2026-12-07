@@ -4,7 +4,6 @@
 
 #include <winsock2.h> // before windows.h !!!
 #include <windows.h>
-#include <WINIOCTL.H>
 #include <Ws2tcpip.h>
 #include <strsafe.h>
 
@@ -24,12 +23,9 @@
 #include "../schannel/common.h"
 #include "../schannel/TlsSock.h"
 #include "../schannel/TlsChannel.h"
-#include "../crypto/windows/HasherCNG.h"
-#include "../files/Files.h"
 #include "../utils/StringUtil.h"
 #include "filetransfer.h"
 #include "MessageHandler.h"
-#include "../gui/StringPool.h"
 
 
 
@@ -183,7 +179,7 @@ int initClient(
     hashToString(Peer.CertHash, CERT_HASH_BYTES_LN, hash, CERT_HASH_STRING_BUFFER_LN);
     showCertSha(hash);
 
-    s = TlsChannel_setup(&Peer.Channel, TRUE);
+    s = TlsChannel_setup(&Peer.Channel);
     if ( s != 0 )
         goto clean;
 
@@ -436,7 +432,7 @@ int handleConnection(
     showCertSha(hash);
 #endif
 
-    s = TlsChannel_setup(&Peer.Channel, TRUE);
+    s = TlsChannel_setup(&Peer.Channel);
     if ( s != 0 )
         goto clean;
 
@@ -778,7 +774,7 @@ int cleanClient()
 {
     int s = 0;
     
-    // nothing may block anymore, before the ft threads are joined
+    // nothing may block anymore, before the send threads are joined
     client_requestStop();
 
     if ( wsaStarted )

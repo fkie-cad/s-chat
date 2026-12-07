@@ -7,25 +7,15 @@
 #include <stdlib.h>
 
 #include "errorCodes.h"
-#include "structs.h"
 #include "crypto/windows/HasherCNG.h"
 
 
-
-#define MESSAGE_SIZE (0x1000)
-#define RESPONSE_SIZE (0x1000)
 
 #define MAX_NAME_LN (0x40)
 
 #define ENGINE_TYPE_NONE (0)
 #define ENGINE_TYPE_SERVER (1)
 #define ENGINE_TYPE_CLIENT (2)
-#define ENGINE_TYPE_SERVER_FT (3)
-#define ENGINE_TYPE_CLIENT_FT (4)
-
-// timmeout for joining threads
-#define JOIN_TIMEOUT (1000)
-
 
 #define MAX_IP_STR_LN (0x28)
 #define MAX_PORT_STR_LN (0x6)
@@ -131,7 +121,7 @@ typedef struct _SCHAT_FT_STATUS_HEADER {
 } SCHAT_FT_STATUS_HEADER, *PSCHAT_FT_STATUS_HEADER;
 #pragma pack()
 
-
+// change it only for incompatible changes
 #define SCHAT_PROTOCOL_VERSION (2)
 
 // ids of the participants, the host hands them out

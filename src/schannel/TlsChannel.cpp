@@ -19,10 +19,10 @@ void TlsChannel_init(PTLS_CHANNEL Channel)
     Channel->IsSetUp = FALSE;
 }
 
-INT TlsChannel_setup(PTLS_CHANNEL Channel, BOOL NonBlocking)
+INT TlsChannel_setup(PTLS_CHANNEL Channel)
 {
     INT s = 0;
-    u_long iMode = 1;
+    u_long iMode = 1; // non-blocking
 
     std::lock_guard<std::mutex> lock(Channel->SendMtx);
 
@@ -47,14 +47,12 @@ INT TlsChannel_setup(PTLS_CHANNEL Channel, BOOL NonBlocking)
         return SCHAT_ERROR_NO_MEMORY;
     }
 
-    if ( NonBlocking )
+    // the receive loop waits with select(), recv and send must not block
+    s = ioctlsocket(Channel->Socket, FIONBIO, &iMode);
+    if ( s != 0 )
     {
-        s = ioctlsocket(Channel->Socket, FIONBIO, &iMode);
-        if ( s != 0 )
-        {
-            logger.logError(loggerId, getLastSError(), "ioctlsocket failed!\n");
-            return SCHAT_ERROR_IOCTL_SOCKET;
-        }
+        logger.logError(loggerId, getLastSError(), "ioctlsocket failed!\n");
+        return SCHAT_ERROR_IOCTL_SOCKET;
     }
 
     {

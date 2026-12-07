@@ -218,8 +218,8 @@ END
 // #define TT_CD_NICK                  "Your nick name appearing in the chat."
 // #define TT_CD_TP                    "Thumbprint (sha1) of your certificate."
 
-#define VER_FILEVERSION             1.1.0.0
-#define VER_FILEVERSION_STR         "1.1.0.0\0"
+#define VER_FILEVERSION             2.0.0.0
+#define VER_FILEVERSION_STR         "2.0.0.0\0"
 
 #define VER_PRODUCTVERSION          VER_FILEVERSION
 #define VER_PRODUCTVERSION_STR      VER_FILEVERSION_STR

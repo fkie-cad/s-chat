@@ -3,18 +3,13 @@
 #include "../net/sock.h"
 #include "../schannel/sec.h"
 
-#include <shlwapi.h>
-
 #include <mutex>
-#include <new>
 
 #include "MessageHandler.h"
 
 #include "../dbg.h"
 #include "../schannel/TlsSock.h"
-#include "../files/Files.h"
 #include "../utils/StringUtil.h"
-#include "../gui/StringPool.h"
 
 
 
@@ -106,14 +101,18 @@ int handleMessage(
     {
         s = FileTransfer_handleMessage(session, data, dataSize);
     }
+    else if ( bh->type == MSG_TYPE_HELLO || bh->type == MSG_TYPE_WELCOME || bh->type == MSG_TYPE_REJECT )
+    {
+        // the handshake is done already
+        logger.logError(loggerId, SCHAT_ERROR_PROTOCOL, "handshake message 0x%x after the handshake\n", bh->type);
+        showInfoStatus("Protocol error");
+        *running = FALSE;
+        s = SCHAT_ERROR_PROTOCOL;
+    }
     else 
     {
-        logger.logInfo(loggerId, 0, "Received unknown msg type:\n");
-        PrintHexDump(dataSize, data);
-        showInfoStatus("Unknown data");
-        *running = FALSE;
-        s = SCHAT_ERROR_UNKNOWN_DATA;
-        goto clean;
+        // a newer peer with the same protocol version: skip what we don't know
+        logger.logInfo(loggerId, 0, "skipped unknown message type 0x%x\n", bh->type);
     }
 
 clean:

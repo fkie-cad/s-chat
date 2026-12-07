@@ -7,9 +7,6 @@
 #include "filetransfer.h"
 #include "PeerSession.h"
 
-#define JOIN_TIMEOUT (1000)
-
-
 #include "../utils/Logger.h"
 
 extern APP_CONFIG EngineConfig;
